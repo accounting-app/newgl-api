@@ -1,7 +1,7 @@
 import { createRoute, z as zod } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 
-import { getLedgerName, getTenantId } from "@/http/context";
+import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import { getSql } from "@/infra/postgres/client";
 
@@ -134,6 +134,29 @@ function serialize(row: VendorRow) {
     createdAt: row.created_at.toISOString()
   };
 }
+
+const mergeVendorsInputSchema = zod.object({ intoVendorId: zod.string().uuid() });
+
+const mergeVendorsRoute = createRoute({
+  method: "post",
+  path: "/api/vendors/{vendorId}/merge",
+  request: { params: vendorIdParam, body: { content: { "application/json": { schema: mergeVendorsInputSchema } }, required: true } },
+  responses: {
+    200: {
+      content: {
+        "application/json": {
+          schema: zod.object({
+            vendor: vendorSchema,
+            moved: zod.object({ transactions: zod.number(), bills: zod.number(), receipts: zod.number() })
+          })
+        }
+      },
+      description: "The vendor everything was moved into, and how much was moved"
+    },
+    400: { content: { "application/json": { schema: errorResponseSchema } }, description: "A vendor can't be merged into itself" },
+    404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such vendor for this company" }
+  }
+});
 
 const listVendorsRoute = createRoute({
   method: "get",
@@ -285,6 +308,45 @@ export function vendorRoutes(app: OpenAPIHono): void {
     }
 
     return context.json(serialize(updated as VendorRow), 200);
+  });
+
+  // Merge contacts, like QuickBooks: every transaction, bill and receipt of the first vendor moves to the
+  // second, then the first vendor is deleted along with its own details.
+  app.openapi(mergeVendorsRoute, async (context) => {
+    const tenantId = getTenantId(context);
+    const ledgerName = getLedgerName(context);
+    const { vendorId } = context.req.valid("param");
+    const { intoVendorId } = context.req.valid("json");
+    const sql = getSql();
+    const { transactionService } = getServices(context);
+
+    if (vendorId === intoVendorId) {
+      return context.json({ error: "A vendor can't be merged into itself" }, 400);
+    }
+
+    const rows = await sql.unsafe(
+      `select ${COLUMN_LIST}
+       from vendors v
+       join ledgers l on l.id = v.ledger_id
+       where l.tenant_id = $1 and l.name = $2 and v.id in ($3, $4)`,
+      [tenantId, ledgerName, vendorId, intoVendorId]
+    );
+    const from = (rows as VendorRow[]).find((row) => row.id === vendorId);
+    const into = (rows as VendorRow[]).find((row) => row.id === intoVendorId);
+    if (!from) return context.json({ error: `No vendor '${vendorId}' for this company` }, 404);
+    if (!into) return context.json({ error: `No vendor '${intoVendorId}' for this company` }, 404);
+
+    // The ledger first (renaming is repeatable, so a retry after a failure finishes the job), then the
+    // linked records and the old vendor together in one database transaction.
+    const transactions = await transactionService.renamePayee(from.name, into.name);
+    const moved = await sql.begin(async (tx) => {
+      const bills = await tx`update bills set vendor_id = ${into.id} where vendor_id = ${from.id} returning id`;
+      const receipts = await tx`update receipts set vendor_id = ${into.id} where vendor_id = ${from.id} returning id`;
+      await tx`delete from vendors where id = ${from.id}`;
+      return { bills: bills.length, receipts: receipts.length };
+    });
+
+    return context.json({ vendor: serialize(into), moved: { transactions, ...moved } }, 200);
   });
 
   app.openapi(deleteVendorRoute, async (context) => {

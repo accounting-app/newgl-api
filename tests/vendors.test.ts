@@ -423,4 +423,61 @@ describe("Vendor routes (directory scoped to the active company)", () => {
     expect((await post({ name: "Bad terms", terms: "NET_99" })).status).toBe(400);
     expect((await post({ name: "Too long", notes: "x".repeat(4001) })).status).toBe(400);
   });
+
+  // --- Merge contacts ---
+
+  test("merging moves a vendor's bills and ledger transactions to the other vendor and deletes it", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("merge");
+    const create = async (name: string, extra: object = {}) =>
+      ((await (await app.request("/api/vendors", { method: "POST", headers: json(headers), body: JSON.stringify({ name, ...extra }) })).json()) as { id: string }).id;
+    const fromId = await create("Airtek Old", { email: "old@airtek.example" });
+    const intoId = await create("Airtek", { email: "keep@airtek.example" });
+
+    const accounts = (await (await app.request("/api/accounts", { headers })).json()) as Array<{ id: string; category: string }>;
+    const expense = accounts.find((a) => a.category === "EXPENSE")!;
+    const bill = (await (
+      await app.request("/api/bills", {
+        method: "POST",
+        headers: json(headers),
+        body: JSON.stringify({ vendorId: fromId, billDate: "2026-03-01", dueDate: "2026-03-31", amount: 120, categoryAccountId: expense.id })
+      })
+    ).json()) as { id: string; postedTransactionId: string };
+    const before = (await (await app.request(`/api/transactions/${bill.postedTransactionId}`, { headers })).json()) as { payee: string };
+    expect(before.payee).toBe("Airtek Old");
+
+    const res = await app.request(`/api/vendors/${fromId}/merge`, { method: "POST", headers: json(headers), body: JSON.stringify({ intoVendorId: intoId }) });
+    expect(res.status).toBe(200);
+    const result = (await res.json()) as { vendor: { id: string; name: string; email?: string }; moved: { transactions: number; bills: number; receipts: number } };
+    expect(result.vendor).toMatchObject({ id: intoId, name: "Airtek", email: "keep@airtek.example" });
+    expect(result.moved).toEqual({ transactions: 1, bills: 1, receipts: 0 });
+
+    // The transaction now carries the new name, the bill the new vendor, and the old vendor is gone.
+    const after = (await (await app.request(`/api/transactions/${bill.postedTransactionId}`, { headers })).json()) as { payee: string };
+    expect(after.payee).toBe("Airtek");
+    const bills = (await (await app.request("/api/bills", { headers })).json()) as Array<{ id: string; vendorId: string }>;
+    expect(bills.find((b) => b.id === bill.id)?.vendorId).toBe(intoId);
+    const vendors = (await (await app.request("/api/vendors", { headers })).json()) as Array<{ id: string }>;
+    expect(vendors.map((v) => v.id)).toEqual([intoId]);
+  });
+
+  test("a vendor can't be merged into itself, and both vendors must belong to this company", async () => {
+    if (!reachable) return;
+    const mine = await bootstrapUser("merge-own");
+    const other = await bootstrapUser("merge-other");
+    const make = async (headers: HeadersInit, name: string) =>
+      ((await (await app.request("/api/vendors", { method: "POST", headers: json(headers), body: JSON.stringify({ name }) })).json()) as { id: string }).id;
+    const a = await make(mine.headers, "A");
+    const b = await make(mine.headers, "B");
+    const foreign = await make(other.headers, "Foreign");
+    const merge = (id: string, into: string) => app.request(`/api/vendors/${id}/merge`, { method: "POST", headers: json(mine.headers), body: JSON.stringify({ intoVendorId: into }) });
+
+    expect((await merge(a, a)).status).toBe(400);
+    expect((await merge(a, foreign)).status).toBe(404);
+    expect((await merge(foreign, a)).status).toBe(404);
+    expect((await merge(a, "00000000-0000-4000-8000-000000000000")).status).toBe(404);
+    // Nothing was merged or deleted by the refused attempts.
+    const list = (await (await app.request("/api/vendors", { headers: mine.headers })).json()) as Array<{ id: string }>;
+    expect(list.map((v) => v.id).sort()).toEqual([a, b].sort());
+  });
 });
