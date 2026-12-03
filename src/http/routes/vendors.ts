@@ -135,6 +135,9 @@ function serialize(row: VendorRow) {
   };
 }
 
+// Transaction types that belong to the vendor side of the books (a bill posts as an EXPENSE).
+const VENDOR_TRANSACTION_TYPES = ["EXPENSE", "CHECK", "BILL_PAYMENT"] as const;
+
 const mergeVendorsInputSchema = zod.object({ intoVendorId: zod.string().uuid() });
 
 const mergeVendorsRoute = createRoute({
@@ -338,7 +341,20 @@ export function vendorRoutes(app: OpenAPIHono): void {
 
     // The ledger first (renaming is repeatable, so a retry after a failure finishes the job), then the
     // linked records and the old vendor together in one database transaction.
-    const transactions = await transactionService.renamePayee(from.name, into.name);
+    // A customer or employee may carry the same name as this vendor. Transactions only hold the name as
+    // text, so renaming them all would also move that customer's or employee's transactions. In that case
+    // only the vendor side (expenses, bills, checks and bill payments) is renamed.
+    const sharedName = await sql`
+      select 1 from (
+        select c.name, c.ledger_id from customers c
+        union all
+        select e.name, e.ledger_id from employees e
+      ) people
+      join ledgers l on l.id = people.ledger_id
+      where l.tenant_id = ${tenantId} and l.name = ${ledgerName} and lower(btrim(people.name)) = ${from.name.trim().toLowerCase()}
+      limit 1
+    `;
+    const transactions = await transactionService.renamePayee(from.name, into.name, sharedName.length > 0 ? VENDOR_TRANSACTION_TYPES : undefined);
     const moved = await sql.begin(async (tx) => {
       const bills = await tx`update bills set vendor_id = ${into.id} where vendor_id = ${from.id} returning id`;
       const receipts = await tx`update receipts set vendor_id = ${into.id} where vendor_id = ${from.id} returning id`;

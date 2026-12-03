@@ -480,4 +480,42 @@ describe("Vendor routes (directory scoped to the active company)", () => {
     const list = (await (await app.request("/api/vendors", { headers: mine.headers })).json()) as Array<{ id: string }>;
     expect(list.map((v) => v.id).sort()).toEqual([a, b].sort());
   });
+
+  test("merging leaves a customer or employee with the same name untouched", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("merge-shared");
+    const post = async (path: string, payload: unknown) => (await app.request(path, { method: "POST", headers: json(headers), body: JSON.stringify(payload) })).json() as Promise<{ id: string }>;
+    const fromId = (await post("/api/vendors", { name: "Shared Name" })).id;
+    const intoId = (await post("/api/vendors", { name: "Target Vendor" })).id;
+    await post("/api/customers", { name: "Shared Name" });
+
+    const accounts = (await (await app.request("/api/accounts", { headers })).json()) as Array<{ id: string; category: string }>;
+    const bank = accounts.find((a) => a.category === "BANK")!;
+    const expense = accounts.find((a) => a.category === "EXPENSE")!;
+    const income = accounts.find((a) => a.category === "INCOME")!;
+    const make = async (type: string, payee: string, debit: string, credit: string) => {
+      const created = (await post("/api/transactions", {
+        type,
+        transactionDate: "2026-03-05",
+        payee,
+        sourceAccountId: bank.id,
+        postings: [
+          { accountId: debit, type: "DEBIT", amount: 40 },
+          { accountId: credit, type: "CREDIT", amount: 40 }
+        ]
+      })) as { id: string };
+      await app.request(`/api/transactions/${created.id}/post`, { method: "POST", headers });
+      return created.id;
+    };
+    const vendorSide = await make("EXPENSE", "Shared Name", expense.id, bank.id);
+    const customerSide = await make("DEPOSIT", "Shared Name", bank.id, income.id);
+
+    const res = await app.request(`/api/vendors/${fromId}/merge`, { method: "POST", headers: json(headers), body: JSON.stringify({ intoVendorId: intoId }) });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { moved: { transactions: number } }).moved.transactions).toBe(1);
+
+    const payeeOf = async (id: string) => ((await (await app.request(`/api/transactions/${id}`, { headers })).json()) as { payee: string }).payee;
+    expect(await payeeOf(vendorSide)).toBe("Target Vendor");
+    expect(await payeeOf(customerSide)).toBe("Shared Name");
+  });
 });

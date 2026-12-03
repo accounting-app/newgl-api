@@ -14,6 +14,7 @@ import type {
   ImportTransactionsResult,
   Transaction,
   TransactionPostingInput,
+  TransactionType,
   UpdateTransactionInput
 } from "@/domain/models";
 import { createId } from "@/shared/utils/id";
@@ -133,7 +134,7 @@ export class TransactionServiceImpl implements TransactionService {
     });
   }
 
-  async renamePayee(from: string, to: string): Promise<number> {
+  async renamePayee(from: string, to: string, onlyTypes?: readonly TransactionType[]): Promise<number> {
     const wanted = from.trim().toLowerCase();
     const newName = to.trim();
     if (wanted === "" || newName === "") {
@@ -143,6 +144,7 @@ export class TransactionServiceImpl implements TransactionService {
       let changed = 0;
       for (const transaction of store.transactions) {
         if (!transaction.payee || transaction.payee.trim().toLowerCase() !== wanted || transaction.payee === newName) continue;
+        if (onlyTypes && !onlyTypes.includes(transaction.type)) continue;
         transaction.payee = newName;
         transaction.updatedAt = nowIso();
         transaction.auditLog = [...(transaction.auditLog ?? []), auditEntry("updated")];
