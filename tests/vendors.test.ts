@@ -265,4 +265,162 @@ describe("Vendor routes (directory scoped to the active company)", () => {
     });
     expect(res.status).toBe(404);
   });
+
+  // --- The whole QuickBooks vendor panel ---
+
+  const json = (headers: HeadersInit) => ({ ...headers, "Content-Type": "application/json" });
+
+  test("every field of the vendor panel is saved and returned", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("full");
+
+    const res = await app.request("/api/vendors", {
+      method: "POST",
+      headers: json(headers),
+      body: JSON.stringify({
+        name: "Airtek",
+        companyName: "Airtek LLC",
+        title: "Mr",
+        firstName: "Ann",
+        middleName: "B",
+        lastName: "Cole",
+        suffix: "Jr",
+        email: "billing@airtek.example",
+        phone: "555-0100",
+        cc: "cc@airtek.example",
+        bcc: "bcc@airtek.example",
+        mobile: "555-0101",
+        fax: "555-0102",
+        other: "Ext 4",
+        website: "https://airtek.example",
+        printName: "Airtek Incorporated",
+        street1: "Av. 4 Bella Vista",
+        street2: "Piso 2",
+        city: "Maracaibo",
+        state: "Zulia",
+        zip: "4001",
+        country: "Venezuela",
+        notes: "Pays on the 5th",
+        achRouting: "021000021",
+        achAccountNumber: "000123456789",
+        taxId: "12-3456789",
+        terms: "NET_30",
+        accountNo: "ACC-9",
+        defaultExpenseAccountId: "some-account-id",
+        is1099Contractor: true
+      })
+    });
+    expect(res.status).toBe(200);
+    const v = (await res.json()) as Record<string, unknown>;
+    expect(v).toMatchObject({
+      name: "Airtek",
+      companyName: "Airtek LLC",
+      title: "Mr",
+      firstName: "Ann",
+      middleName: "B",
+      lastName: "Cole",
+      suffix: "Jr",
+      email: "billing@airtek.example",
+      phone: "555-0100",
+      cc: "cc@airtek.example",
+      bcc: "bcc@airtek.example",
+      mobile: "555-0101",
+      fax: "555-0102",
+      other: "Ext 4",
+      website: "https://airtek.example",
+      printName: "Airtek Incorporated",
+      street1: "Av. 4 Bella Vista",
+      street2: "Piso 2",
+      city: "Maracaibo",
+      state: "Zulia",
+      zip: "4001",
+      country: "Venezuela",
+      notes: "Pays on the 5th",
+      achRouting: "021000021",
+      achAccountLast4: "6789",
+      taxId: "12-3456789",
+      terms: "NET_30",
+      accountNo: "ACC-9",
+      is1099Contractor: true
+    });
+    // The one-line address is built from its parts.
+    expect(v.address).toBe("Av. 4 Bella Vista, Piso 2, Maracaibo, Zulia 4001, Venezuela");
+
+    // The list returns the same thing.
+    const list = (await (await app.request("/api/vendors", { headers })).json()) as Array<Record<string, unknown>>;
+    expect(list[0]).toMatchObject({ notes: "Pays on the 5th", terms: "NET_30", achAccountLast4: "6789" });
+  });
+
+  test("the full bank account number is never stored or returned, only its last four digits", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("ach");
+
+    const res = await app.request("/api/vendors", { method: "POST", headers: json(headers), body: JSON.stringify({ name: "Bank Vendor", achAccountNumber: "9876543210123" }) });
+    const body = await res.text();
+    expect(res.status).toBe(200);
+    expect(body).not.toContain("9876543210123");
+    expect(JSON.parse(body).achAccountLast4).toBe("0123");
+    expect(JSON.parse(body).achAccountNumber).toBeUndefined();
+
+    const rows = await getSql()`select * from vendors where id = ${JSON.parse(body).id}`;
+    expect(JSON.stringify(rows[0])).not.toContain("9876543210123");
+  });
+
+  test("PATCH can clear a field with null or an empty string, and leaves the rest alone", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("clear");
+    const created = (await (
+      await app.request("/api/vendors", {
+        method: "POST",
+        headers: json(headers),
+        body: JSON.stringify({ name: "Clearable", email: "a@b.example", phone: "555", website: "w.example", terms: "NET_15", achRouting: "021000021", achAccountNumber: "123456789", street1: "1 Main", city: "Miami" })
+      })
+    ).json()) as { id: string };
+
+    const res = await app.request(`/api/vendors/${created.id}`, {
+      method: "PATCH",
+      headers: json(headers),
+      body: JSON.stringify({ email: null, phone: "", terms: null, achRouting: null, achAccountNumber: null })
+    });
+    expect(res.status).toBe(200);
+    const v = (await res.json()) as Record<string, unknown>;
+    expect(v.email).toBeUndefined();
+    expect(v.phone).toBeUndefined();
+    expect(v.terms).toBeUndefined();
+    expect(v.achRouting).toBeUndefined();
+    expect(v.achAccountLast4).toBeUndefined();
+    // Untouched fields stay.
+    expect(v.website).toBe("w.example");
+    expect(v.street1).toBe("1 Main");
+    expect(v.address).toBe("1 Main, Miami");
+  });
+
+  test("changing one address part rebuilds the one-line address from all of them", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("addr");
+    const created = (await (
+      await app.request("/api/vendors", { method: "POST", headers: json(headers), body: JSON.stringify({ name: "Addr", street1: "1 Main", city: "Miami", state: "FL", zip: "33101" }) })
+    ).json()) as { id: string; address: string };
+    expect(created.address).toBe("1 Main, Miami, FL 33101");
+
+    const patched = (await (await app.request(`/api/vendors/${created.id}`, { method: "PATCH", headers: json(headers), body: JSON.stringify({ city: "Tampa", country: "USA" }) })).json()) as { address: string };
+    expect(patched.address).toBe("1 Main, Tampa, FL 33101, USA");
+
+    const cleared = (await (await app.request(`/api/vendors/${created.id}`, { method: "PATCH", headers: json(headers), body: JSON.stringify({ street1: null, city: null, state: null, zip: null, country: null }) })).json()) as { address?: string };
+    expect(cleared.address).toBeUndefined();
+  });
+
+  test("the only required field is the name; bad values are refused", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("validate");
+    const post = (body: unknown) => app.request("/api/vendors", { method: "POST", headers: json(headers), body: JSON.stringify(body) });
+
+    expect((await post({})).status).toBe(400);
+    expect((await post({ name: "   " })).status).toBe(400);
+    expect((await post({ name: "Ok" })).status).toBe(200);
+    expect((await post({ name: "Bad routing", achRouting: "12345" })).status).toBe(400);
+    expect((await post({ name: "Bad account", achAccountNumber: "123" })).status).toBe(400);
+    expect((await post({ name: "Bad terms", terms: "NET_99" })).status).toBe(400);
+    expect((await post({ name: "Too long", notes: "x".repeat(4001) })).status).toBe(400);
+  });
 });
