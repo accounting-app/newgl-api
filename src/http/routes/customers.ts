@@ -1,7 +1,8 @@
 import { createRoute, z as zod } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 
-import { getLedgerName, getTenantId } from "@/http/context";
+import { getLedgerName, getServices, getTenantId } from "@/http/context";
+import { checkCustomValues, EXTRA_COLUMNS, extraOutputFields, extraWritableFields, mergeCustomValues, serializeExtras, syncOpeningBalance, type ExtraRow } from "@/http/contact-extra-fields";
 import { errorResponseSchema } from "@/domain/models";
 import { getSql } from "@/infra/postgres/client";
 
@@ -68,6 +69,7 @@ const customerSchema = zod.object({
   terms: zod.enum(TERMS).optional(),
   deliveryOption: zod.enum(DELIVERY_OPTIONS).optional(),
   status: zod.enum(["ACTIVE", "ARCHIVED"]),
+  ...extraOutputFields,
   createdAt: zod.string()
 });
 
@@ -83,7 +85,8 @@ const customerWritableFields = {
   billWithParent: zod.boolean().optional(),
   emailMarketingConsent: zod.boolean().optional(),
   terms: zod.enum(TERMS).nullable().optional(),
-  deliveryOption: zod.enum(DELIVERY_OPTIONS).nullable().optional()
+  deliveryOption: zod.enum(DELIVERY_OPTIONS).nullable().optional(),
+  ...extraWritableFields
 };
 
 const createCustomerInputSchema = zod.object({ name: zod.string().trim().min(1).max(200), ...customerWritableFields });
@@ -107,7 +110,8 @@ type CustomerRow = {
   delivery_option: (typeof DELIVERY_OPTIONS)[number] | null;
   status: "ACTIVE" | "ARCHIVED";
   created_at: Date;
-} & Record<TextColumn, string | null>;
+} & Record<TextColumn, string | null> &
+  ExtraRow;
 
 const CUSTOMER_COLUMNS = [
   "id",
@@ -123,6 +127,7 @@ const CUSTOMER_COLUMNS = [
   "delivery_option",
   "status",
   "created_at",
+  ...EXTRA_COLUMNS,
   ...TEXT_FIELDS.map(([, column]) => column)
 ];
 const COLUMN_LIST = CUSTOMER_COLUMNS.map((column) => `c.${column}`).join(", ");
@@ -153,6 +158,7 @@ function serialize(row: CustomerRow) {
     terms: row.terms ?? undefined,
     deliveryOption: row.delivery_option ?? undefined,
     status: row.status,
+    ...serializeExtras(row),
     createdAt: row.created_at.toISOString()
   };
 }
@@ -211,6 +217,30 @@ const updateCustomerRoute = createRoute({
   responses: {
     200: { content: { "application/json": { schema: customerSchema } }, description: "The updated customer" },
     400: { content: { "application/json": { schema: errorResponseSchema } }, description: "The details don't fit together (sub-customer without a parent, consent without an email)" },
+    404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such customer for this company" }
+  }
+});
+
+// Transaction types that belong to the customer side of the books (an invoice posts as a JOURNAL_ENTRY).
+const CUSTOMER_TRANSACTION_TYPES = ["JOURNAL_ENTRY", "RECEIVE_PAYMENT", "SALES_RECEIPT", "REFUND"] as const;
+
+const mergeCustomersRoute = createRoute({
+  method: "post",
+  path: "/api/customers/{customerId}/merge",
+  request: { params: customerIdParam, body: { content: { "application/json": { schema: zod.object({ intoCustomerId: zod.string().uuid() }) } }, required: true } },
+  responses: {
+    200: {
+      content: {
+        "application/json": {
+          schema: zod.object({
+            customer: customerSchema,
+            moved: zod.object({ transactions: zod.number(), invoices: zod.number(), estimates: zod.number(), receipts: zod.number() })
+          })
+        }
+      },
+      description: "The customer everything was moved into, and how much was moved"
+    },
+    400: { content: { "application/json": { schema: errorResponseSchema } }, description: "A customer can't be merged into itself" },
     404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such customer for this company" }
   }
 });
@@ -290,8 +320,12 @@ export function customerRoutes(app: OpenAPIHono): void {
     const problem = await checkRelations(sql, ledgerId, null, { isSub, parentId: input.parentCustomerId ?? null, consent: input.emailMarketingConsent ?? false, email: emptyToNull(input.email) });
     if (problem) return context.json({ error: problem }, 400);
 
+    const customProblem = await checkCustomValues(ledgerId, "CUSTOMER", input.customValues);
+    if (customProblem) return context.json({ error: customProblem }, 400);
+
     const values: Record<string, unknown> = { ledger_id: ledgerId, name: input.name };
     for (const [key, column] of TEXT_FIELDS) values[column] = emptyToNull(input[key]);
+    values.custom_values = JSON.stringify(mergeCustomValues(null, input.customValues ?? {}));
     values.terms = input.terms ?? null;
     values.delivery_option = input.deliveryOption ?? null;
     values.is_sub_customer = isSub;
@@ -318,7 +352,13 @@ export function customerRoutes(app: OpenAPIHono): void {
       columns.map((column) => values[column])
     );
 
-    return context.json(serialize(insertedRows[0] as CustomerRow), 200);
+    const created = insertedRows[0] as CustomerRow;
+    if (input.openingBalance || input.openingBalanceDate) {
+      await syncOpeningBalance({ table: "customers", kind: "CUSTOMER", id: created.id, name: created.name, services: getServices(context), current: null, amount: input.openingBalance ?? null, date: input.openingBalanceDate ?? null });
+      const refreshed = await sql.unsafe(`select ${CUSTOMER_COLUMNS.join(", ")} from customers where id = $1`, [created.id]);
+      return context.json(serialize(refreshed[0] as CustomerRow), 200);
+    }
+    return context.json(serialize(created), 200);
   });
 
   app.openapi(updateCustomerRoute, async (context) => {
@@ -382,6 +422,10 @@ export function customerRoutes(app: OpenAPIHono): void {
       if (patch.shippingSameAsBilling !== undefined) changes.shipping_same_as_billing = sameAsBilling;
     }
 
+    const customProblem = await checkCustomValues(current.ledger_id, "CUSTOMER", patch.customValues);
+    if (customProblem) return context.json({ error: customProblem }, 400);
+    if (patch.customValues !== undefined) changes.custom_values = JSON.stringify(mergeCustomValues(current.custom_values, patch.customValues));
+
     const changed = Object.keys(changes);
     let updated: unknown = current;
     if (changed.length > 0) {
@@ -393,7 +437,67 @@ export function customerRoutes(app: OpenAPIHono): void {
       updated = rows[0];
     }
 
+    if (patch.openingBalance !== undefined || patch.openingBalanceDate !== undefined) {
+      await syncOpeningBalance({ table: "customers", kind: "CUSTOMER", id: customerId, name: (updated as CustomerRow).name, services: getServices(context), current: updated as CustomerRow, amount: patch.openingBalance, date: patch.openingBalanceDate });
+      const refreshed = await sql.unsafe(`select ${CUSTOMER_COLUMNS.join(", ")} from customers where id = $1`, [customerId]);
+      updated = refreshed[0];
+    }
+
     return context.json(serialize(updated as CustomerRow), 200);
+  });
+
+  // Merge contacts, like QuickBooks: every transaction, invoice, estimate, receipt, note and task of the first
+  // customer moves to the second, then the first is deleted along with its own details.
+  app.openapi(mergeCustomersRoute, async (context) => {
+    const tenantId = getTenantId(context);
+    const ledgerName = getLedgerName(context);
+    const { customerId } = context.req.valid("param");
+    const { intoCustomerId } = context.req.valid("json");
+    const sql = getSql();
+    const { transactionService } = getServices(context);
+
+    if (customerId === intoCustomerId) {
+      return context.json({ error: "A customer can't be merged into itself" }, 400);
+    }
+
+    const rows = await sql.unsafe(
+      `select ${COLUMN_LIST}
+       from customers c
+       join ledgers l on l.id = c.ledger_id
+       where l.tenant_id = $1 and l.name = $2 and c.id in ($3, $4)`,
+      [tenantId, ledgerName, customerId, intoCustomerId]
+    );
+    const from = (rows as CustomerRow[]).find((row) => row.id === customerId);
+    const into = (rows as CustomerRow[]).find((row) => row.id === intoCustomerId);
+    if (!from) return context.json({ error: `No customer '${customerId}' for this company` }, 404);
+    if (!into) return context.json({ error: `No customer '${intoCustomerId}' for this company` }, 404);
+
+    // The ledger first (renaming is repeatable, so a retry after a failure finishes the job). A vendor or employee may
+    // carry the same name; transactions only hold the name as text, so then only the customer side is renamed.
+    const sharedName = await sql`
+      select 1 from (
+        select v.name, v.ledger_id from vendors v
+        union all
+        select e.name, e.ledger_id from employees e
+      ) people
+      join ledgers l on l.id = people.ledger_id
+      where l.tenant_id = ${tenantId} and l.name = ${ledgerName} and lower(btrim(people.name)) = ${from.name.trim().toLowerCase()}
+      limit 1
+    `;
+    const transactions = await transactionService.renamePayee(from.name, into.name, sharedName.length > 0 ? CUSTOMER_TRANSACTION_TYPES : undefined);
+    const moved = await sql.begin(async (tx) => {
+      const invoices = await tx`update invoices set customer_id = ${into.id} where customer_id = ${from.id} returning id`;
+      const estimates = await tx`update estimates set customer_id = ${into.id} where customer_id = ${from.id} returning id`;
+      const receipts = await tx`update receipts set customer_id = ${into.id} where customer_id = ${from.id} returning id`;
+      await tx`update contact_notes set customer_id = ${into.id} where customer_id = ${from.id}`;
+      await tx`update contact_tasks set customer_id = ${into.id} where customer_id = ${from.id}`;
+      // Sub-customers of the merged customer now belong to the one it was merged into.
+      await tx`update customers set parent_customer_id = ${into.id} where parent_customer_id = ${from.id} and id <> ${into.id}`;
+      await tx`delete from customers where id = ${from.id}`;
+      return { invoices: invoices.length, estimates: estimates.length, receipts: receipts.length };
+    });
+
+    return context.json({ customer: serialize(into), moved: { transactions, ...moved } }, 200);
   });
 
   app.openapi(deleteCustomerRoute, async (context) => {

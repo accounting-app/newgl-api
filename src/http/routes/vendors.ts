@@ -2,6 +2,7 @@ import { createRoute, z as zod } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 
 import { getLedgerName, getServices, getTenantId } from "@/http/context";
+import { checkCustomValues, EXTRA_COLUMNS, extraOutputFields, extraWritableFields, mergeCustomValues, serializeExtras, syncOpeningBalance, type ExtraRow } from "@/http/contact-extra-fields";
 import { errorResponseSchema } from "@/domain/models";
 import { getSql } from "@/infra/postgres/client";
 
@@ -57,6 +58,7 @@ const vendorSchema = zod.object({
   is1099Contractor: zod.boolean(),
   w9Received: zod.boolean(),
   status: zod.enum(["ACTIVE", "ARCHIVED"]),
+  ...extraOutputFields,
   createdAt: zod.string()
 });
 
@@ -70,7 +72,8 @@ const vendorWritableFields = {
   // Write-only: the full bank account number is used to keep its last four digits and is never stored or returned.
   achAccountNumber: zod.string().trim().regex(/^[0-9]{5,17}$/, "Bank account number is 5-17 digits.").nullable().optional(),
   is1099Contractor: zod.boolean().optional(),
-  w9Received: zod.boolean().optional()
+  w9Received: zod.boolean().optional(),
+  ...extraWritableFields
 };
 
 const createVendorInputSchema = zod.object({ name: zod.string().trim().min(1).max(200), ...vendorWritableFields });
@@ -91,7 +94,8 @@ type VendorRow = {
   w9_received: boolean;
   status: "ACTIVE" | "ARCHIVED";
   created_at: Date;
-} & Record<TextColumn, string | null>;
+} & Record<TextColumn, string | null> &
+  ExtraRow;
 
 const VENDOR_COLUMNS = [
   "id",
@@ -104,6 +108,7 @@ const VENDOR_COLUMNS = [
   "w9_received",
   "status",
   "created_at",
+  ...EXTRA_COLUMNS,
   ...TEXT_FIELDS.map(([, column]) => column)
 ];
 const COLUMN_LIST = VENDOR_COLUMNS.map((column) => `v.${column}`).join(", ");
@@ -131,6 +136,7 @@ function serialize(row: VendorRow) {
     is1099Contractor: row.is_1099_contractor,
     w9Received: row.w9_received,
     status: row.status,
+    ...serializeExtras(row),
     createdAt: row.created_at.toISOString()
   };
 }
@@ -178,6 +184,7 @@ const createVendorRoute = createRoute({
   request: { body: { content: { "application/json": { schema: createVendorInputSchema } }, required: true } },
   responses: {
     200: { content: { "application/json": { schema: vendorSchema } }, description: "The newly created vendor" },
+    400: { content: { "application/json": { schema: errorResponseSchema } }, description: "A custom field value doesn't match this company's custom fields" },
     404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No active company for this request" }
   }
 });
@@ -188,6 +195,7 @@ const updateVendorRoute = createRoute({
   request: { params: vendorIdParam, body: { content: { "application/json": { schema: updateVendorInputSchema } }, required: true } },
   responses: {
     200: { content: { "application/json": { schema: vendorSchema } }, description: "The updated vendor" },
+    400: { content: { "application/json": { schema: errorResponseSchema } }, description: "A custom field value doesn't match this company's custom fields" },
     404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such vendor for this company" }
   }
 });
@@ -241,8 +249,12 @@ export function vendorRoutes(app: OpenAPIHono): void {
     }
     const ledgerId = (ledgerRows[0] as { id: string }).id;
 
+    const customProblem = await checkCustomValues(ledgerId, "VENDOR", input.customValues);
+    if (customProblem) return context.json({ error: customProblem }, 400);
+
     const values: Record<string, unknown> = { ledger_id: ledgerId, name: input.name };
     for (const [key, column] of TEXT_FIELDS) values[column] = emptyToNull(input[key]);
+    values.custom_values = JSON.stringify(mergeCustomValues(null, input.customValues ?? {}));
     values.terms = input.terms ?? null;
     values.ach_routing = emptyToNull(input.achRouting);
     values.ach_account_last4 = input.achAccountNumber ? input.achAccountNumber.slice(-4) : null;
@@ -257,9 +269,14 @@ export function vendorRoutes(app: OpenAPIHono): void {
       `insert into vendors (${columns.join(", ")}) values (${placeholders}) returning ${VENDOR_COLUMNS.join(", ")}`,
       columns.map((column) => values[column])
     );
-    const inserted = insertedRows[0];
+    const inserted = insertedRows[0] as VendorRow;
+    if (input.openingBalance || input.openingBalanceDate) {
+      await syncOpeningBalance({ table: "vendors", kind: "VENDOR", id: inserted.id, name: inserted.name, services: getServices(context), current: null, amount: input.openingBalance ?? null, date: input.openingBalanceDate ?? null });
+      const refreshed = await sql.unsafe(`select ${VENDOR_COLUMNS.join(", ")} from vendors where id = $1`, [inserted.id]);
+      return context.json(serialize(refreshed[0] as VendorRow), 200);
+    }
 
-    return context.json(serialize(inserted as VendorRow), 200);
+    return context.json(serialize(inserted), 200);
   });
 
   app.openapi(updateVendorRoute, async (context) => {
@@ -269,7 +286,7 @@ export function vendorRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const existingRows = await sql.unsafe(
-      `select ${COLUMN_LIST}
+      `select ${COLUMN_LIST}, v.ledger_id
        from vendors v
        join ledgers l on l.id = v.ledger_id
        where l.tenant_id = $1 and v.id = $2
@@ -279,7 +296,7 @@ export function vendorRoutes(app: OpenAPIHono): void {
     if (existingRows.length === 0) {
       return context.json({ error: `No vendor '${vendorId}' for this company` }, 404);
     }
-    const current = existingRows[0] as VendorRow;
+    const current = existingRows[0] as VendorRow & { ledger_id: string };
 
     // Only what was sent changes; null or an empty string clears a field.
     const changes: Record<string, unknown> = {};
@@ -299,6 +316,10 @@ export function vendorRoutes(app: OpenAPIHono): void {
       changes.address = emptyToNull(patch.address);
     }
 
+    const customProblem = await checkCustomValues(current.ledger_id, "VENDOR", patch.customValues);
+    if (customProblem) return context.json({ error: customProblem }, 400);
+    if (patch.customValues !== undefined) changes.custom_values = JSON.stringify(mergeCustomValues(current.custom_values, patch.customValues));
+
     const changed = Object.keys(changes);
     let updated: unknown = current;
     if (changed.length > 0) {
@@ -308,6 +329,12 @@ export function vendorRoutes(app: OpenAPIHono): void {
         [...changed.map((column) => changes[column]), vendorId]
       );
       updated = rows[0];
+    }
+
+    if (patch.openingBalance !== undefined || patch.openingBalanceDate !== undefined) {
+      await syncOpeningBalance({ table: "vendors", kind: "VENDOR", id: vendorId, name: (updated as VendorRow).name, services: getServices(context), current: updated as VendorRow, amount: patch.openingBalance, date: patch.openingBalanceDate });
+      const refreshed = await sql.unsafe(`select ${VENDOR_COLUMNS.join(", ")} from vendors where id = $1`, [vendorId]);
+      updated = refreshed[0];
     }
 
     return context.json(serialize(updated as VendorRow), 200);
@@ -358,6 +385,8 @@ export function vendorRoutes(app: OpenAPIHono): void {
     const moved = await sql.begin(async (tx) => {
       const bills = await tx`update bills set vendor_id = ${into.id} where vendor_id = ${from.id} returning id`;
       const receipts = await tx`update receipts set vendor_id = ${into.id} where vendor_id = ${from.id} returning id`;
+      await tx`update contact_notes set vendor_id = ${into.id} where vendor_id = ${from.id}`;
+      await tx`update contact_tasks set vendor_id = ${into.id} where vendor_id = ${from.id}`;
       await tx`delete from vendors where id = ${from.id}`;
       return { bills: bills.length, receipts: receipts.length };
     });
