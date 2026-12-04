@@ -34,6 +34,13 @@ export interface TransactionService {
   getTransactionById(id: string): Promise<Transaction>;
   updateTransaction(id: string, input: import("@/domain/models").UpdateTransactionInput): Promise<Transaction>;
   listTransactions(filter?: ListTransactionsFilter): Promise<Transaction[]>;
+  /**
+   * Gives every transaction filed under the payee name `from` (ignoring case and surrounding spaces) the
+   * name `to`, in one step. Only the name changes -- no amounts, dates or accounts -- so it works on
+   * reconciled transactions and in closed periods. When `onlyTypes` is given, only transactions of those
+   * types change. Returns how many transactions changed.
+   */
+  renamePayee(from: string, to: string, onlyTypes?: readonly import("@/domain/models").TransactionType[]): Promise<number>;
   postTransaction(id: string): Promise<Transaction>;
   voidTransaction(id: string): Promise<Transaction>;
   reverseTransaction(id: string): Promise<Transaction>;

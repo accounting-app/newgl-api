@@ -19,6 +19,7 @@ const receiptSchema = zod.object({
   uploadedAt: zod.string(),
   zone: zoneSchema,
   vendorId: zod.string().uuid().optional(),
+  customerId: zod.string().uuid().optional(),
   paymentAccountId: zod.string().optional(),
   categoryAccountId: zod.string().optional(),
   amount: zod.number().optional(),
@@ -48,6 +49,7 @@ type ReceiptRow = {
   file_size_bytes: string;
   content_type: string;
   vendor_id: string | null;
+  customer_id: string | null;
   payment_account_id: string | null;
   category_account_id: string | null;
   amount: string | null;
@@ -67,6 +69,7 @@ function serialize(row: ReceiptRow) {
     uploadedAt: row.uploaded_at.toISOString(),
     zone: row.zone,
     vendorId: row.vendor_id ?? undefined,
+    customerId: row.customer_id ?? undefined,
     paymentAccountId: row.payment_account_id ?? undefined,
     categoryAccountId: row.category_account_id ?? undefined,
     amount: row.amount != null ? Number(row.amount) : undefined,
@@ -153,7 +156,7 @@ export function receiptRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select r.id, r.storage_path, r.file_name, r.file_size_bytes, r.content_type, r.vendor_id,
+      select r.id, r.storage_path, r.file_name, r.file_size_bytes, r.content_type, r.vendor_id, r.customer_id,
              r.payment_account_id, r.category_account_id, r.amount, r.tax_amount, r.note,
              r.linked_transaction_id, r.zone, r.uploaded_at
       from receipts r
@@ -187,6 +190,7 @@ export function receiptRoutes(app: OpenAPIHono): void {
       return Number.isFinite(parsed) ? parsed : undefined;
     };
     const vendorId = asOptionalString(body.vendorId);
+    const customerId = asOptionalString(body.customerId);
     const paymentAccountId = asOptionalString(body.paymentAccountId);
     const categoryAccountId = asOptionalString(body.categoryAccountId);
     const amount = asOptionalNumber(body.amount);
@@ -212,6 +216,13 @@ export function receiptRoutes(app: OpenAPIHono): void {
       }
     }
 
+    if (customerId) {
+      const customerRows = await sql`select id from customers where id = ${customerId} and ledger_id = ${ledgerId} limit 1`;
+      if (customerRows.length === 0) {
+        return context.json({ error: `No customer '${customerId}' for this company` }, 404);
+      }
+    }
+
     const id = createId();
     const storagePath = `${ledgerId}/${id}-${sanitizeFileName(file.name)}`;
     await uploadReceiptObject(storagePath, await file.arrayBuffer(), file.type || "application/octet-stream");
@@ -219,14 +230,14 @@ export function receiptRoutes(app: OpenAPIHono): void {
     const [inserted] = await sql`
       insert into receipts (
         id, ledger_id, storage_path, file_name, file_size_bytes, content_type,
-        vendor_id, payment_account_id, category_account_id, amount, tax_amount, note, linked_transaction_id, zone
+        vendor_id, customer_id, payment_account_id, category_account_id, amount, tax_amount, note, linked_transaction_id, zone
       )
       values (
         ${id}, ${ledgerId}, ${storagePath}, ${file.name}, ${file.size}, ${file.type || "application/octet-stream"},
-        ${vendorId ?? null}, ${paymentAccountId ?? null}, ${categoryAccountId ?? null},
+        ${vendorId ?? null}, ${customerId ?? null}, ${paymentAccountId ?? null}, ${categoryAccountId ?? null},
         ${amount ?? null}, ${taxAmount ?? null}, ${note ?? null}, ${linkedTransactionId ?? null}, ${zone}
       )
-      returning id, storage_path, file_name, file_size_bytes, content_type, vendor_id,
+      returning id, storage_path, file_name, file_size_bytes, content_type, vendor_id, customer_id,
                 payment_account_id, category_account_id, amount, tax_amount, note, linked_transaction_id, zone, uploaded_at
     `;
 
@@ -240,7 +251,7 @@ export function receiptRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const existingRows = await sql`
-      select r.id, r.storage_path, r.file_name, r.file_size_bytes, r.content_type, r.vendor_id,
+      select r.id, r.storage_path, r.file_name, r.file_size_bytes, r.content_type, r.vendor_id, r.customer_id,
              r.payment_account_id, r.category_account_id, r.amount, r.tax_amount, r.note,
              r.linked_transaction_id, r.zone, r.uploaded_at
       from receipts r
@@ -273,7 +284,7 @@ export function receiptRoutes(app: OpenAPIHono): void {
         note = ${next.note ?? null},
         linked_transaction_id = ${next.linkedTransactionId ?? null}
       where id = ${receiptId}
-      returning id, storage_path, file_name, file_size_bytes, content_type, vendor_id,
+      returning id, storage_path, file_name, file_size_bytes, content_type, vendor_id, customer_id,
                 payment_account_id, category_account_id, amount, tax_amount, note, linked_transaction_id, zone, uploaded_at
     `;
 

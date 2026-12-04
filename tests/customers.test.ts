@@ -222,4 +222,151 @@ describe("Customer routes (directory scoped to the active company)", () => {
     });
     expect(res.status).toBe(404);
   });
+
+  const json = (headers: HeadersInit) => ({ ...headers, "Content-Type": "application/json" });
+  async function create(headers: HeadersInit, body: Record<string, unknown>) {
+    return app.request("/api/customers", { method: "POST", headers: json(headers), body: JSON.stringify(body) });
+  }
+  async function patch(headers: HeadersInit, id: string, body: Record<string, unknown>) {
+    return app.request(`/api/customers/${id}`, { method: "PATCH", headers: json(headers), body: JSON.stringify(body) });
+  }
+
+  test("every field of the customer panel is saved and returned", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("allfields");
+
+    const res = await create(headers, {
+      name: "Jane Smith",
+      title: "Ms",
+      firstName: "Jane",
+      middleName: "Q",
+      lastName: "Smith",
+      suffix: "Jr",
+      companyName: "Smith LLC",
+      email: "jane@example.com",
+      phone: "555-0100",
+      cc: "cc@example.com",
+      bcc: "bcc@example.com",
+      mobile: "555-0101",
+      fax: "555-0102",
+      other: "other",
+      website: "https://smith.example",
+      printName: "Jane Q. Smith",
+      emailMarketingConsent: true,
+      street1: "1 Main St",
+      street2: "Suite 2",
+      city: "Austin",
+      state: "TX",
+      zip: "78701",
+      country: "USA",
+      shippingSameAsBilling: false,
+      shippingStreet1: "9 Dock Rd",
+      shippingCity: "Houston",
+      shippingState: "TX",
+      shippingZip: "77001",
+      notes: "Pays late",
+      paymentMethod: "Check",
+      terms: "NET_30",
+      deliveryOption: "SEND_LATER",
+      language: "English",
+      taxExemptionDetails: "Resale cert 123"
+    });
+    expect(res.status).toBe(200);
+    const c = (await res.json()) as Record<string, unknown>;
+    expect(c).toMatchObject({
+      name: "Jane Smith",
+      title: "Ms",
+      firstName: "Jane",
+      middleName: "Q",
+      lastName: "Smith",
+      suffix: "Jr",
+      companyName: "Smith LLC",
+      email: "jane@example.com",
+      cc: "cc@example.com",
+      website: "https://smith.example",
+      printName: "Jane Q. Smith",
+      emailMarketingConsent: true,
+      address: "1 Main St, Suite 2, Austin, TX 78701, USA",
+      shippingSameAsBilling: false,
+      shippingAddress: "9 Dock Rd, Houston, TX 77001",
+      notes: "Pays late",
+      paymentMethod: "Check",
+      terms: "NET_30",
+      deliveryOption: "SEND_LATER",
+      language: "English",
+      taxExemptionDetails: "Resale cert 123",
+      isSubCustomer: false,
+      billWithParent: false
+    });
+  });
+
+  test("shipping follows the billing address when 'same as billing' is on", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("shipsame");
+    const c = (await (await create(headers, { name: "Same", street1: "5 Oak Ave", city: "Reno" })).json()) as { id: string; address?: string; shippingAddress?: string; shippingSameAsBilling: boolean };
+    expect(c.shippingSameAsBilling).toBe(true);
+    expect(c.shippingAddress).toBe("5 Oak Ave, Reno");
+
+    const moved = (await (await patch(headers, c.id, { city: "Sparks" })).json()) as { address?: string; shippingAddress?: string };
+    expect(moved.address).toBe("5 Oak Ave, Sparks");
+    expect(moved.shippingAddress).toBe("5 Oak Ave, Sparks");
+
+    const apart = (await (await patch(headers, c.id, { shippingSameAsBilling: false, shippingStreet1: "7 Elm", shippingCity: "Elko" })).json()) as { address?: string; shippingAddress?: string };
+    expect(apart.address).toBe("5 Oak Ave, Sparks");
+    expect(apart.shippingAddress).toBe("7 Elm, Elko");
+  });
+
+  test("an emptied field is cleared, a missing one is kept", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("clear");
+    const c = (await (await create(headers, { name: "Clear Me", email: "a@b.co", phone: "555", notes: "n", terms: "NET_15" })).json()) as { id: string };
+
+    const res = await patch(headers, c.id, { email: null, notes: "", terms: null });
+    const after = (await res.json()) as { email?: string; phone?: string; notes?: string; terms?: string };
+    expect(after.email).toBeUndefined();
+    expect(after.notes).toBeUndefined();
+    expect(after.terms).toBeUndefined();
+    expect(after.phone).toBe("555");
+  });
+
+  test("a sub-customer needs a parent in the same company, and never its own", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("sub");
+    const parent = (await (await create(headers, { name: "Parent Co" })).json()) as { id: string };
+
+    expect((await create(headers, { name: "Orphan", isSubCustomer: true })).status).toBe(400);
+    const child = (await (await create(headers, { name: "Child", isSubCustomer: true, parentCustomerId: parent.id, billWithParent: true })).json()) as { id: string; parentCustomerId?: string; billWithParent: boolean };
+    expect(child.parentCustomerId).toBe(parent.id);
+    expect(child.billWithParent).toBe(true);
+
+    expect((await patch(headers, child.id, { parentCustomerId: child.id })).status).toBe(400);
+    // the parent can't become a child of its own child
+    expect((await patch(headers, parent.id, { isSubCustomer: true, parentCustomerId: child.id })).status).toBe(400);
+
+    // turning sub-customer off drops the parent link
+    const free = (await (await patch(headers, child.id, { isSubCustomer: false })).json()) as { parentCustomerId?: string; billWithParent: boolean };
+    expect(free.parentCustomerId).toBeUndefined();
+    expect(free.billWithParent).toBe(false);
+
+    // a parent from another company is refused
+    const other = await bootstrapUser("sub-other");
+    const foreign = (await (await create(other.headers, { name: "Foreign" })).json()) as { id: string };
+    expect((await create(headers, { name: "Bad Link", isSubCustomer: true, parentCustomerId: foreign.id })).status).toBe(400);
+  });
+
+  test("marketing consent needs an email", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("consent");
+    expect((await create(headers, { name: "No Email", emailMarketingConsent: true })).status).toBe(400);
+    const ok = (await (await create(headers, { name: "With Email", email: "x@y.co", emailMarketingConsent: true })).json()) as { id: string };
+    expect((await patch(headers, ok.id, { email: null })).status).toBe(400);
+  });
+
+  test("values outside the allowed lists are rejected", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("invalid");
+    expect((await create(headers, { name: "Bad Terms", terms: "NET_99" })).status).toBe(400);
+    expect((await create(headers, { name: "Bad Delivery", deliveryOption: "CARRIER_PIGEON" })).status).toBe(400);
+    expect((await create(headers, { name: "" })).status).toBe(400);
+  });
 });

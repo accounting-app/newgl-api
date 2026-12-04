@@ -26,6 +26,7 @@ import {
   billRoutes,
   receiptRoutes,
   customerRoutes,
+  contactRecordRoutes,
   productServiceRoutes,
   invoiceRoutes,
   estimateRoutes,
@@ -78,6 +79,7 @@ export function createApp(defaultServices?: ServiceContainer) {
   billRoutes(app);
   receiptRoutes(app);
   customerRoutes(app);
+  contactRecordRoutes(app);
   productServiceRoutes(app);
   invoiceRoutes(app);
   estimateRoutes(app);

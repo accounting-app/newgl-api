@@ -14,6 +14,7 @@ import type {
   ImportTransactionsResult,
   Transaction,
   TransactionPostingInput,
+  TransactionType,
   UpdateTransactionInput
 } from "@/domain/models";
 import { createId } from "@/shared/utils/id";
@@ -130,6 +131,27 @@ export class TransactionServiceImpl implements TransactionService {
       rebuildDerivedViews(store);
       updateAccountBalances(store, [...new Set([...previousAccountIds, ...input.postings.map((posting) => posting.accountId)])]);
       return transaction;
+    });
+  }
+
+  async renamePayee(from: string, to: string, onlyTypes?: readonly TransactionType[]): Promise<number> {
+    const wanted = from.trim().toLowerCase();
+    const newName = to.trim();
+    if (wanted === "" || newName === "") {
+      throw new ValidationError("Both the old and the new payee name are required.");
+    }
+    return this.repository.mutate(async (store) => {
+      let changed = 0;
+      for (const transaction of store.transactions) {
+        if (!transaction.payee || transaction.payee.trim().toLowerCase() !== wanted || transaction.payee === newName) continue;
+        if (onlyTypes && !onlyTypes.includes(transaction.type)) continue;
+        transaction.payee = newName;
+        transaction.updatedAt = nowIso();
+        transaction.auditLog = [...(transaction.auditLog ?? []), auditEntry("updated")];
+        changed += 1;
+      }
+      if (changed > 0) rebuildDerivedViews(store);
+      return changed;
     });
   }
 
