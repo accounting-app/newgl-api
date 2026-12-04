@@ -77,6 +77,16 @@ describe("Contact records (opening balance, merge, custom fields, notes, tasks)"
     expect(entries[0]!.postings.some((p) => p.type === "CREDIT" && p.amount === 99.5)).toBe(true);
   });
 
+  test("a vendor field with a value can be emptied again", async () => {
+    if (!reachable) return;
+    const headers = await bootstrapUser("empty-vendor");
+    const created = await json<{ id: string; email?: string; city?: string }>(await send(headers, "POST", "/api/vendors", { name: "Fillable", email: "a@b.co", city: "Reno" }));
+    expect(created.email).toBe("a@b.co");
+    const emptied = await json<{ email?: string; city?: string }>(await send(headers, "PATCH", `/api/vendors/${created.id}`, { email: "", city: null }));
+    expect(emptied.email).toBeUndefined();
+    expect(emptied.city).toBeUndefined();
+  });
+
   test("merging customers moves their records and removes the first", async () => {
     if (!reachable) return;
     const headers = await bootstrapUser("merge");
