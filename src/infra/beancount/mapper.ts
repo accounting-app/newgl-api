@@ -152,6 +152,9 @@ function openToAccount(open: ParsedOpen, index: number, isClosed: boolean): Acco
     openingBalance: Number(metaString(open.metadata, "opening-balance") ?? 0),
     currentBalance: 0,
     allowManualEntries: metaString(open.metadata, "allow-manual-entries") !== "FALSE",
+    locked: metaString(open.metadata, "locked") === "TRUE",
+    sortOrder: metaString(open.metadata, "sort-order") !== undefined && Number.isFinite(Number(metaString(open.metadata, "sort-order"))) ? Number(metaString(open.metadata, "sort-order")) : undefined,
+    description: metaString(open.metadata, "description"),
     status,
     createdAt,
     beancountPath: open.account,
@@ -292,7 +295,10 @@ export function storeToDocument(store: LedgerStore, previous?: BeancountDocument
       status: account.status,
       "created-at": account.createdAt,
       ...(account.openingBalance ? { "opening-balance": account.openingBalance } : {}),
-      "allow-manual-entries": account.allowManualEntries ? "TRUE" : "FALSE"
+      "allow-manual-entries": account.allowManualEntries ? "TRUE" : "FALSE",
+      ...(account.locked ? { locked: "TRUE" } : {}),
+      ...(account.sortOrder !== undefined ? { "sort-order": String(account.sortOrder) } : {}),
+      ...(account.description ? { description: account.description } : {})
     }
   }));
 

@@ -24,6 +24,7 @@ describe("ledger-engine", () => {
       openingBalance: 0,
       currentBalance: 0,
       allowManualEntries: true,
+    locked: false,
       status: "ACTIVE",
       createdAt: "2024-01-01T00:00:00.000Z"
     };
@@ -37,6 +38,7 @@ describe("ledger-engine", () => {
       openingBalance: 0,
       currentBalance: 0,
       allowManualEntries: true,
+    locked: false,
       status: "ACTIVE",
       createdAt: "2024-01-01T00:00:00.000Z"
     };
@@ -71,6 +73,7 @@ describe("ledger-engine", () => {
       openingBalance: 100,
       currentBalance: 0,
       allowManualEntries: true,
+    locked: false,
       status: "ACTIVE",
       createdAt: "2024-01-01T00:00:00.000Z"
     };

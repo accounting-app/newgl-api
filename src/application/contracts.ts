@@ -10,12 +10,15 @@ import type {
   RegisterEntry,
   Transaction,
   TransactionStatus,
+  ReorderAccountsInput,
   UpdateAccountInput
 } from "@/domain/models";
 
 export interface AccountService {
   createAccount(input: CreateAccountInput): Promise<Account>;
   updateAccount(id: string, input: UpdateAccountInput): Promise<Account>;
+  /** Applies drag-and-drop moves (new positions and names) all at once, or none of them. */
+  reorderAccounts(input: ReorderAccountsInput): Promise<Account[]>;
   closeAccount(id: string): Promise<void>;
   /** Permanently removes an account with zero posting activity. Throws if any transaction posts to it -- use closeAccount (Archive) instead for accounts with history. */
   deleteAccount(id: string): Promise<void>;
