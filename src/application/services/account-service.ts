@@ -11,6 +11,7 @@ import type {
   LedgerStore,
   Transaction,
   TransactionPostingInput,
+  ReorderAccountsInput,
   UpdateAccountInput
 } from "@/domain/models";
 import { accountPathFromName } from "@/infra/beancount/account-paths";
@@ -26,6 +27,16 @@ function requireAccount(accounts: Account[], id: string): Account {
     throw new NotFoundError(`Account ${id} not found`);
   }
   return account;
+}
+
+/** A locked account keeps its name and detail type until it is unlocked (in the same call or an earlier one). */
+function assertEditable(account: Account, input: UpdateAccountInput): void {
+  if (!account.locked || input.locked === false) return;
+  const renames = input.name !== undefined && input.name !== account.name;
+  const retypes = input.subtype !== undefined && input.subtype !== account.subtype;
+  if (renames || retypes) {
+    throw new ConflictError(`"${account.name}" is locked. Unlock it before changing its name or detail type.`);
+  }
 }
 
 function findOrCreateOpeningBalanceEquityAccount(store: LedgerStore, createdAt: string): Account {
@@ -51,6 +62,7 @@ function findOrCreateOpeningBalanceEquityAccount(store: LedgerStore, createdAt: 
     openingBalance: 0,
     currentBalance: 0,
     allowManualEntries: true,
+    locked: false,
     status: "ACTIVE",
     createdAt
   };
@@ -122,6 +134,7 @@ export class AccountServiceImpl implements AccountService {
         openingBalance: 0,
         currentBalance: 0,
         allowManualEntries: true,
+        locked: false,
         status: "ACTIVE",
         createdAt
       };
@@ -141,6 +154,7 @@ export class AccountServiceImpl implements AccountService {
   async updateAccount(id: string, input: UpdateAccountInput): Promise<Account> {
     return this.repository.mutate(async (store) => {
       const account = requireAccount(store.accounts, id);
+      assertEditable(account, input);
       Object.assign(account, input, { updatedAt: nowIso() });
       const chart = store.chartAccounts.find((item) => item.id === id);
       if (chart) {
@@ -153,6 +167,40 @@ export class AccountServiceImpl implements AccountService {
         });
       }
       return account;
+    });
+  }
+
+  async reorderAccounts(input: ReorderAccountsInput): Promise<Account[]> {
+    return this.repository.mutate(async (store) => {
+      // Check everything first so a refused move leaves the chart exactly as it was.
+      const ids = new Set<string>();
+      const newNames = new Map<string, string>();
+      for (const move of input.moves) {
+        if (ids.has(move.id)) throw new ConflictError("The same account appears twice in this move.");
+        ids.add(move.id);
+        const account = requireAccount(store.accounts, move.id);
+        if (move.name !== undefined && move.name !== account.name) {
+          assertEditable(account, { name: move.name });
+          newNames.set(account.id, move.name);
+        }
+      }
+      const seen = new Set<string>();
+      for (const account of store.accounts) {
+        if (account.status === "ARCHIVED") continue;
+        const key = `${account.category}|${(newNames.get(account.id) ?? account.name).toLowerCase()}`;
+        if (seen.has(key)) throw new ConflictError(`There is already an account named "${newNames.get(account.id) ?? account.name}".`);
+        seen.add(key);
+      }
+      const updatedAt = nowIso();
+      return input.moves.map((move) => {
+        const account = requireAccount(store.accounts, move.id);
+        account.name = newNames.get(account.id) ?? account.name;
+        account.sortOrder = move.sortOrder;
+        account.updatedAt = updatedAt;
+        const chart = store.chartAccounts.find((item) => item.id === account.id);
+        if (chart) Object.assign(chart, { name: account.name, updatedAt });
+        return account;
+      });
     });
   }
 
@@ -172,6 +220,9 @@ export class AccountServiceImpl implements AccountService {
   async deleteAccount(id: string): Promise<void> {
     await this.repository.mutate(async (store) => {
       const account = requireAccount(store.accounts, id);
+      if (account.locked) {
+        throw new ConflictError(`"${account.name}" is locked. Unlock it before deleting it.`);
+      }
       const hasActivity = store.transactions.some((transaction) =>
         transaction.postings.some((posting) => posting.accountId === id)
       );

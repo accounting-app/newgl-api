@@ -7,6 +7,7 @@ import {
   createAccountInputSchema,
   errorResponseSchema,
   registerEntrySchema,
+  reorderAccountsInputSchema,
   updateAccountInputSchema
 } from "@/domain/models";
 
@@ -97,6 +98,28 @@ const accountDeleteRoute = createRoute({
   }
 });
 
+const accountReorderRoute = createRoute({
+  method: "post",
+  path: "/api/accounts/reorder",
+  request: {
+    body: { content: { "application/json": { schema: reorderAccountsInputSchema } }, required: true }
+  },
+  responses: {
+    200: {
+      content: { "application/json": { schema: zod.array(accountSchema) } },
+      description: "The accounts that moved"
+    },
+    404: {
+      content: { "application/json": { schema: errorResponseSchema } },
+      description: "An account was not found"
+    },
+    409: {
+      content: { "application/json": { schema: errorResponseSchema } },
+      description: "A locked account was renamed, or two accounts would share a name"
+    }
+  }
+});
+
 const accountRegisterRoute = createRoute({
   method: "get",
   path: "/api/accounts/{accountId}/register",
@@ -134,6 +157,12 @@ export function accountRoutes(app: OpenAPIHono): void {
     const input = context.req.valid("json");
     const account = await getServices(context).accountService.updateAccount(accountId, input);
     return context.json(account, 200);
+  });
+
+  app.openapi(accountReorderRoute, async (context) => {
+    const input = context.req.valid("json");
+    const moved = await getServices(context).accountService.reorderAccounts(input);
+    return context.json(moved, 200);
   });
 
   app.openapi(accountDeleteRoute, async (context) => {

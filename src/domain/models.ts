@@ -28,6 +28,11 @@ export const accountSchema = z.object({
   openingBalance: z.number().min(0).optional(),
   currentBalance: z.number().default(0),
   allowManualEntries: z.boolean().default(true),
+  // Chart of accounts edit mode: a locked account can't be renamed, retyped or deleted until it is unlocked.
+  locked: z.boolean().optional(),
+  // Position among its siblings (parents among parents, a sub-account among its parent's subs); lower comes first.
+  sortOrder: z.number().int().optional(),
+  description: z.string().optional(),
   status: accountStatusSchema,
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime().optional(),
@@ -192,6 +197,7 @@ export const registerEntrySchema = z.object({
 });
 
 export type Account = z.infer<typeof accountSchema>;
+export type ReorderAccountsInput = z.infer<typeof reorderAccountsInputSchema>;
 export type ChartOfAccount = z.infer<typeof chartOfAccountSchema>;
 export type PostingEntryType = z.infer<typeof postingEntryTypeSchema>;
 export type TransactionType = z.infer<typeof transactionTypeSchema>;
@@ -217,7 +223,7 @@ export type CreateAccountInput = Pick<
 > & { subtype?: string };
 
 export type UpdateAccountInput = Partial<
-  Pick<Account, "name" | "status" | "subtype" | "allowManualEntries">
+  Pick<Account, "name" | "status" | "subtype" | "allowManualEntries" | "locked" | "sortOrder" | "description">
 >;
 
 export type CreateTransactionInput = Pick<
@@ -257,7 +263,33 @@ export const updateAccountInputSchema = z.object({
   name: z.string().min(1).optional(),
   status: accountStatusSchema.optional(),
   subtype: z.string().optional(),
-  allowManualEntries: z.boolean().optional()
+  allowManualEntries: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  sortOrder: z.number().int().optional(),
+  description: z.string().optional()
+});
+
+// Edit mode drag and drop: new positions, and new names when a sub-account moves under another parent, applied together or not at all.
+export const reorderAccountsInputSchema = z.object({
+  moves: z
+    .array(z.object({ id: z.string().uuid(), name: z.string().min(1).optional(), sortOrder: z.number().int() }))
+    .min(1)
+    .max(500)
+});
+
+export const cleanupJobSchema = z.enum(["Edit mode", "Cleanup session"]);
+
+export const cleanupEntrySchema = z.object({
+  id: z.string().uuid(),
+  at: z.string().datetime(),
+  job: cleanupJobSchema,
+  approvedBy: z.string(),
+  description: z.string()
+});
+
+export const createCleanupEntryInputSchema = z.object({
+  job: cleanupJobSchema,
+  description: z.string().min(1).max(500)
 });
 
 export const createTransactionInputSchema = z.object({

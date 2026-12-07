@@ -253,6 +253,7 @@ export function companyRoutes(app: OpenAPIHono): void {
         openingBalance: 0,
         currentBalance: 0,
         allowManualEntries: true,
+        locked: false,
         status: "ACTIVE",
         createdAt
       }));
