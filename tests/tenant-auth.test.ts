@@ -137,7 +137,7 @@ describe("Phase 1: auth + tenancy", () => {
     expect((rows[0] as { count: number }).count).toBe(1);
   });
 
-  test("bootstrap seeds a real starter chart of accounts and sample transactions", async () => {
+  test("bootstrap seeds a plain starter chart of accounts with no transactions", async () => {
     if (!reachable) return;
     const user = await createConfirmedUser(`seed-${crypto.randomUUID()}@example.com`, "password123!");
     createdUserIds.push(user.id);
@@ -159,16 +159,15 @@ describe("Phase 1: auth + tenancy", () => {
     expect(accounts.some((account) => account.category === "INCOME")).toBe(true);
     expect(accounts.some((account) => account.category === "EXPENSE")).toBe(true);
 
-    // Every new tenant starts from the same sample data/company.bean
-    // dataset -- chart of accounts *and* its two sample deposits -- copied
-    // verbatim, so there's something to look at on day one, not a blank
-    // ledger.
+    // A new company starts with a plain chart of accounts and no books: no balances, no transactions,
+    // and none of the sample data's personal account names.
     const cash = accounts.find((account) => account.name === "Cash");
-    expect(cash?.currentBalance).toBe(26000);
+    expect(cash?.currentBalance).toBe(0);
+    expect(accounts.every((account) => account.currentBalance === 0)).toBe(true);
+    expect(accounts.some((account) => /CHASE|Coinbase|Castillo|Garcia/i.test(account.name))).toBe(false);
 
     const transactionsRes = await app.request("/api/transactions", { headers: authHeaders });
-    const transactions = (await transactionsRes.json()) as Array<{ payee?: string | null }>;
-    expect(transactions.length).toBeGreaterThan(0);
+    expect(((await transactionsRes.json()) as unknown[]).length).toBe(0);
   });
 
   test("seeded account ids are stable across repeated reads (no cache, parsed fresh every time)", async () => {

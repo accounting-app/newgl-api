@@ -133,12 +133,12 @@ async function resolveIncomeAccountId(accountService: AccountService, productSer
   return findOrCreateAccountByCategory(accountService, "INCOME", DEFAULT_SALES_INCOME_NAME, DEFAULT_SALES_INCOME_CODE);
 }
 
-async function findOrCreateAccountsReceivableAccount(accountService: AccountService): Promise<string> {
+export async function findOrCreateAccountsReceivableAccount(accountService: AccountService): Promise<string> {
   return findOrCreateAccountByCategory(accountService, "ACCOUNTS_RECEIVABLE", ACCOUNTS_RECEIVABLE_NAME, ACCOUNTS_RECEIVABLE_CODE);
 }
 
 /** Creates a DRAFT transaction and immediately posts it -- same shape bills.ts's postNewTransaction uses. */
-async function postNewTransaction(transactionService: TransactionService, input: Parameters<TransactionService["createTransaction"]>[0]) {
+export async function postNewTransaction(transactionService: TransactionService, input: Parameters<TransactionService["createTransaction"]>[0]) {
   const draft = await transactionService.createTransaction(input);
   return transactionService.postTransaction(draft.id);
 }
@@ -262,6 +262,14 @@ export function invoiceRoutes(app: OpenAPIHono): void {
       }
     }
 
+    // No number typed: use the next one after the highest numeric invoice number (starting at 1001).
+    let invoiceNumber = input.invoiceNumber;
+    if (!invoiceNumber) {
+      const [row] = await sql`select max(invoice_number::bigint) as highest from invoices where ledger_id = ${ledgerId} and invoice_number ~ '^[0-9]{1,15}$'`;
+      const highest = (row as { highest: string | number | null } | undefined)?.highest;
+      invoiceNumber = String(highest ? Number(highest) + 1 : 1001);
+    }
+
     let postedTransactionId: string;
     try {
       const arAccountId = await findOrCreateAccountsReceivableAccount(accountService);
@@ -279,7 +287,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
         dueDate: input.dueDate,
         memo: input.memo,
         payee: customerName,
-        referenceNumber: input.invoiceNumber,
+        referenceNumber: invoiceNumber,
         postings: [
           { accountId: arAccountId, type: "DEBIT", amount: input.amount },
           { accountId: incomeAccountId, type: "CREDIT", amount: input.amount }
@@ -294,7 +302,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     const [inserted] = await sql`
       insert into invoices (ledger_id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id)
       values (
-        ${ledgerId}, ${input.customerId}, ${input.productServiceId ?? null}, ${input.invoiceNumber ?? null},
+        ${ledgerId}, ${input.customerId}, ${input.productServiceId ?? null}, ${invoiceNumber},
         ${input.invoiceDate}, ${input.dueDate}, ${input.amount}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId}
       )
       returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,

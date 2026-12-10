@@ -34,7 +34,11 @@ import {
   reconciliationRoutes,
   reconciliationDraftRoutes,
   recurringTemplateRoutes,
-  chartCleanupLogRoutes
+  chartCleanupLogRoutes,
+  emailRoutes,
+  paymentRoutes,
+  bankFeedRoutes,
+  receiptInboxRoutes
 } from "@/http/routes";
 
 // `defaultServices` is a test-mode escape hatch: existing tests and scripts
@@ -89,5 +93,9 @@ export function createApp(defaultServices?: ServiceContainer) {
   reconciliationDraftRoutes(app);
   recurringTemplateRoutes(app);
   chartCleanupLogRoutes(app);
+  emailRoutes(app);
+  paymentRoutes(app);
+  bankFeedRoutes(app);
+  receiptInboxRoutes(app);
   return app;
 }

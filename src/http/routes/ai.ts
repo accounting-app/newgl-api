@@ -49,6 +49,12 @@ const categorizeInputSchema = zod.object({
     .max(200)
 });
 
+const documentExtractInputSchema = zod.object({
+  mediaType: zod.enum(["application/pdf", "image/png", "image/jpeg", "image/webp"]),
+  // base64 of a file up to 10 MB
+  dataBase64: zod.string().min(16).max(14_000_000)
+});
+
 type PlanLimits = { monthlyAiActions: number; monthlyTokenCap: number };
 
 async function getPlanLimits(tenantId: string): Promise<PlanLimits | null> {
@@ -236,6 +242,43 @@ export function aiRoutes(app: OpenAPIHono): void {
     // 200 success, 400 invalid input, 402 quota exceeded -- all opaque
     // passthrough of newgl-ai's own response.
     return context.json(body, response.status as 200 | 400 | 402);
+  });
+
+  // Autofill from file (Bill and Expense pop-up): one invoice or receipt is read into form
+  // fields. The file is forwarded to newgl-ai and never stored here; the form still shows
+  // everything for the user to review before anything is saved.
+  app.post("/api/ai/document-extract", async (context) => {
+    const tenantId = getTenantId(context);
+    const rawBody = await context.req.json().catch(() => null);
+    const parsed = documentExtractInputSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return context.json({ error: { message: parsed.error.issues.map((issue) => issue.message).join("; ") } }, 400);
+    }
+
+    if (!(await isAiEnabled(tenantId))) {
+      return context.json({ error: { message: "AI features are turned off for this account" } }, 403);
+    }
+
+    const limits = await getPlanLimits(tenantId);
+    const payload: Record<string, unknown> = { tenantId, ...parsed.data };
+    if (limits) {
+      payload.monthlyAiActions = limits.monthlyAiActions;
+      payload.monthlyTokenCap = limits.monthlyTokenCap;
+    }
+
+    let response: Response;
+    try {
+      response = await callNewglAi("/internal/ai/document-extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    } catch {
+      return context.json({ error: { message: "Could not reach the AI service" } }, 503);
+    }
+
+    const body = await response.json();
+    return context.json(body, response.status as 200 | 400 | 402 | 502);
   });
 
   // AI_INTEGRATION_PLAN.md Part 7, feature #2: payee normalization. Feeds

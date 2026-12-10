@@ -1,7 +1,7 @@
 import { createRoute, z as zod } from "@hono/zod-openapi";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 
-import { getLedgerName, getTenantId } from "@/http/context";
+import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import { getSql } from "@/infra/postgres/client";
 
@@ -139,9 +139,18 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     }
     const ledgerId = (ledgerRows[0] as { id: string }).id;
 
+    // With no income account chosen, a service posts to "Services" and a product to "Sales of Product Income"
+    // (when the company has them), instead of whichever income account happens to be first.
+    let incomeAccountId = input.incomeAccountId ?? null;
+    if (!incomeAccountId) {
+      const wanted = input.type === "SERVICE" ? "Services" : "Sales of Product Income";
+      const accounts = await getServices(context).accountService.listAccounts();
+      incomeAccountId = accounts.find((account) => account.category === "INCOME" && account.name === wanted)?.id ?? null;
+    }
+
     const [inserted] = await sql`
       insert into products_services (ledger_id, name, type, description, sales_price, income_account_id)
-      values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${input.incomeAccountId ?? null})
+      values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${incomeAccountId})
       returning id, name, type, description, sales_price, income_account_id, status, created_at
     `;
 
