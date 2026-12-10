@@ -37,7 +37,8 @@ import {
   chartCleanupLogRoutes,
   emailRoutes,
   paymentRoutes,
-  bankFeedRoutes
+  bankFeedRoutes,
+  receiptInboxRoutes
 } from "@/http/routes";
 
 // `defaultServices` is a test-mode escape hatch: existing tests and scripts
@@ -95,5 +96,6 @@ export function createApp(defaultServices?: ServiceContainer) {
   emailRoutes(app);
   paymentRoutes(app);
   bankFeedRoutes(app);
+  receiptInboxRoutes(app);
   return app;
 }

@@ -10,7 +10,7 @@ import { getSql } from "@/infra/postgres/client";
 // Routes reachable with no Supabase session at all.
 const PUBLIC_PATHS = new Set([
   "/api/health",
-  "/api/webhooks/stripe",
+  "/api/webhooks/stripe", "/api/webhooks/inbound-email",
   "/api/debug/ledger-source",
   "/api/ledger/download",
   "/openapi.json",
