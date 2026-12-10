@@ -99,7 +99,8 @@ describe("Payment routes (fake Stripe)", () => {
     expect(link).toMatchObject({ url: "https://checkout.stripe.test/pay/cs_test_1", amount: 250, reused: false });
     expect((await json(await app.request(`/api/invoices/${invoice.id}/payment-link`, { method: "POST", headers }))).reused).toBe(true);
 
-    const event = JSON.stringify({ id: "evt_paid_1", type: "checkout.session.completed", data: { object: { id: "cs_test_1", payment_status: "paid", amount_total: 25000 } } });
+    const eventId = `evt_${crypto.randomUUID()}`;
+    const event = JSON.stringify({ id: eventId, type: "checkout.session.completed", data: { object: { id: "cs_test_1", payment_status: "paid", amount_total: 25000 } } });
     const bad = await app.request("/api/webhooks/stripe", { method: "POST", headers: { "Stripe-Signature": sign(event, "wrong") }, body: event });
     expect(bad.status).toBe(400);
     const ok = await app.request("/api/webhooks/stripe", { method: "POST", headers: { "Stripe-Signature": sign(event) }, body: event });
@@ -124,7 +125,7 @@ describe("Payment routes (fake Stripe)", () => {
     charges = false;
     const { headers } = await bootstrapUser("pay-acct");
     await app.request("/api/payments/connect", { method: "POST", headers });
-    const event = JSON.stringify({ id: "evt_acct_1", type: "account.updated", data: { object: { id: lastAccount, charges_enabled: true, payouts_enabled: true, details_submitted: true } } });
+    const event = JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: "account.updated", data: { object: { id: lastAccount, charges_enabled: true, payouts_enabled: true, details_submitted: true } } });
     expect((await app.request("/api/webhooks/stripe", { method: "POST", headers: { "Stripe-Signature": sign(event) }, body: event })).status).toBe(200);
     const rows = await getSql()`select charges_enabled from payment_accounts where stripe_account_id = ${lastAccount}`;
     expect((rows[0] as { charges_enabled: boolean }).charges_enabled).toBe(true);
