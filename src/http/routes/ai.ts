@@ -278,7 +278,7 @@ export function aiRoutes(app: OpenAPIHono): void {
     }
 
     const body = await response.json();
-    return context.json(body, response.status as 200 | 400 | 402);
+    return context.json(body, response.status as 200 | 400 | 402 | 502);
   });
 
   // AI_INTEGRATION_PLAN.md Part 7, feature #2: payee normalization. Feeds
