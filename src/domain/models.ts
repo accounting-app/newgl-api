@@ -86,7 +86,12 @@ export const transactionTypeSchema = z.enum([
   "REFUND",
   "EXPENSE",
   "TRANSFER",
-  "JOURNAL_ENTRY"
+  "JOURNAL_ENTRY",
+  // Credits: money owed back. A credit memo lowers what a customer owes, a vendor credit what we owe a vendor,
+  // and a credit card credit is a refund on a card. The first two can be applied to invoices / bills.
+  "CREDIT_MEMO",
+  "VENDOR_CREDIT",
+  "CREDIT_CARD_CREDIT"
 ]);
 
 export const transactionStatusSchema = z.enum([

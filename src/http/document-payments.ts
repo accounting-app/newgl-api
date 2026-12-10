@@ -23,8 +23,9 @@ export const applyPaymentInputSchema = zod.object({
 });
 
 const KINDS = {
-  invoice: { label: "invoice", paymentType: "RECEIVE_PAYMENT", side: "CREDIT", category: "ACCOUNTS_RECEIVABLE" },
-  bill: { label: "bill", paymentType: "BILL_PAYMENT", side: "DEBIT", category: "ACCOUNTS_PAYABLE" }
+  // What can be applied to a document: a payment, or the credit that lowers the same account.
+  invoice: { label: "invoice", paymentTypes: ["RECEIVE_PAYMENT", "CREDIT_MEMO"], side: "CREDIT", category: "ACCOUNTS_RECEIVABLE" },
+  bill: { label: "bill", paymentTypes: ["BILL_PAYMENT", "VENDOR_CREDIT"], side: "DEBIT", category: "ACCOUNTS_PAYABLE" }
 } as const;
 
 const cents = (value: number | string) => Math.round(Number(value) * 100);
@@ -121,18 +122,18 @@ export async function applyPayment(
 
   const { accountService, transactionService } = getServices(context);
   const payment = await transactionService.getTransactionById(input.paymentTransactionId);
-  if (payment.type !== rules.paymentType || payment.status !== "POSTED" || payment.reversedAt) {
-    throw new ValidationError(`That transaction isn't a posted payment for a ${rules.label}.`);
+  if (!(rules.paymentTypes as readonly string[]).includes(payment.type) || payment.status !== "POSTED" || payment.reversedAt) {
+    throw new ValidationError(`That transaction isn't a posted payment or credit for a ${rules.label}.`);
   }
   if (payment.payee !== document.contact_name) {
-    throw new ValidationError(`That payment belongs to a different ${kind === "invoice" ? "customer" : "vendor"}.`);
+    throw new ValidationError(`That payment or credit belongs to a different ${kind === "invoice" ? "customer" : "vendor"}.`);
   }
   const accounts = new Set((await accountService.listAccounts()).filter((account) => account.category === rules.category).map((account) => account.id));
   const total = payment.postings.filter((p) => p.type === rules.side && accounts.has(p.accountId)).reduce((sum, p) => sum + cents(p.amount), 0);
   const used = (await getSql()`select coalesce(sum(amount), 0) as used from payment_applications
     where payment_transaction_id = ${payment.id} and ledger_id = ${document.ledger_id}`) as { used: string }[];
   const left = total - cents(used[0]!.used);
-  if (cents(input.amount) > left) throw new ValidationError(`That payment only has ${(left / 100).toFixed(2)} left to apply.`);
+  if (cents(input.amount) > left) throw new ValidationError(`That payment or credit only has ${(left / 100).toFixed(2)} left to apply.`);
 
   await record(kind, documentId, document.ledger_id, payment.id, input.amount, input.reference);
 }

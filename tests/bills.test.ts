@@ -384,4 +384,32 @@ describe("Bill routes (metadata + real ledger postings, scoped to the active com
     const primaryList = (await (await app.request("/api/bills", { headers })).json()) as Array<{ amount: number }>;
     expect(primaryList.map((b) => b.amount)).toEqual([10]);
   });
+  test("a vendor credit lowers what is owed and can be applied to a bill", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("bills-vendor-credit");
+    const post = (path: string, body: unknown) =>
+      app.request(path, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+    type Doc = { id: string; status: string; openBalance: number };
+    const vendorId = await createVendor(headers, "Credit Vendor");
+    const expense = (await findAccount(headers, "EXPENSE"))!;
+    const bill = (await (await post("/api/bills", { vendorId, billDate: "2026-03-01", dueDate: "2026-03-31", amount: 100, categoryAccountId: expense.id })).json()) as Doc;
+    const payable = (await findAccount(headers, "ACCOUNTS_PAYABLE"))!;
+    const credit = (await (
+      await post("/api/transactions", {
+        type: "VENDOR_CREDIT",
+        transactionDate: "2026-03-05",
+        payee: "Credit Vendor",
+        postings: [
+          { accountId: payable.id, type: "DEBIT", amount: 40 },
+          { accountId: expense.id, type: "CREDIT", amount: 40 }
+        ]
+      })
+    ).json()) as { id: string; type: string };
+    expect(credit.type).toBe("VENDOR_CREDIT");
+    await post(`/api/transactions/${credit.id}/post`, {});
+    expect((await post(`/api/bills/${bill.id}/apply`, { paymentTransactionId: credit.id, amount: 41 })).status).toBe(400);
+    const applied = (await (await post(`/api/bills/${bill.id}/apply`, { paymentTransactionId: credit.id, amount: 40 })).json()) as Doc;
+    expect(applied.status).toBe("OPEN");
+    expect(applied.openBalance).toBe(60);
+  });
 });

@@ -93,7 +93,10 @@ function isTransactionType(value: string): value is TransactionType {
     "REFUND",
     "EXPENSE",
     "TRANSFER",
-    "JOURNAL_ENTRY"
+    "JOURNAL_ENTRY",
+    "CREDIT_MEMO",
+    "VENDOR_CREDIT",
+    "CREDIT_CARD_CREDIT"
   ].includes(value);
 }
 

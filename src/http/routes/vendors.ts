@@ -142,7 +142,7 @@ function serialize(row: VendorRow) {
 }
 
 // Transaction types that belong to the vendor side of the books (a bill posts as an EXPENSE).
-const VENDOR_TRANSACTION_TYPES = ["EXPENSE", "CHECK", "BILL_PAYMENT"] as const;
+const VENDOR_TRANSACTION_TYPES = ["EXPENSE", "CHECK", "BILL_PAYMENT", "VENDOR_CREDIT", "CREDIT_CARD_CREDIT"] as const;
 
 const mergeVendorsInputSchema = zod.object({ intoVendorId: zod.string().uuid() });
 
