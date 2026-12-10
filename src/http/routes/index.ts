@@ -26,3 +26,4 @@ export { reconciliationRoutes } from "@/http/routes/reconciliations";
 export { reconciliationDraftRoutes } from "@/http/routes/reconciliation-drafts";
 export { recurringTemplateRoutes } from "@/http/routes/recurring-templates";
 export { chartCleanupLogRoutes } from "@/http/routes/chart-cleanup-log";
+export { emailRoutes } from "@/http/routes/email";

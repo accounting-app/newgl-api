@@ -35,6 +35,9 @@ export const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 // to the browser -- see AI_INTEGRATION_PLAN.md Part 1.
 export const NEWGL_AI_URL = process.env.NEWGL_AI_URL;
 export const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
+// Email (Resend). Both must be set for sending to work; EMAIL_FROM_ADDRESS must be on a domain verified in Resend.
+export const RESEND_API_KEY = process.env.RESEND_API_KEY;
+export const EMAIL_FROM_ADDRESS = process.env.EMAIL_FROM_ADDRESS;
 export const DEBUG_LEDGER_PASSWORD = process.env.DEBUG_LEDGER_PASSWORD ?? "";
 
 // NOTE: Need to swap the accounting config, from UI -> API.
