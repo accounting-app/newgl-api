@@ -222,7 +222,7 @@ const updateCustomerRoute = createRoute({
 });
 
 // Transaction types that belong to the customer side of the books (an invoice posts as a JOURNAL_ENTRY).
-const CUSTOMER_TRANSACTION_TYPES = ["JOURNAL_ENTRY", "RECEIVE_PAYMENT", "SALES_RECEIPT", "REFUND"] as const;
+const CUSTOMER_TRANSACTION_TYPES = ["JOURNAL_ENTRY", "RECEIVE_PAYMENT", "SALES_RECEIPT", "REFUND", "CREDIT_MEMO"] as const;
 
 const mergeCustomersRoute = createRoute({
   method: "post",

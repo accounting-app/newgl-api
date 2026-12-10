@@ -12,29 +12,32 @@ export type DocumentKind = "invoice" | "bill";
 export const paymentFieldsSchema = {
   openBalance: zod.number(),
   paidAmount: zod.number(),
-  payments: zod.array(zod.object({ transactionId: zod.string(), amount: zod.number() }))
+  payments: zod.array(zod.object({ transactionId: zod.string(), amount: zod.number(), reference: zod.string().optional() }))
 };
 
 export const applyPaymentInputSchema = zod.object({
   paymentTransactionId: zod.string().uuid(),
-  amount: zod.number().positive()
+  amount: zod.number().positive(),
+  /** The payment's Ref no., kept on this application ("Copy Payment Ref# to invoices / bills"). */
+  reference: zod.string().trim().max(100).optional()
 });
 
 const KINDS = {
-  invoice: { label: "invoice", paymentType: "RECEIVE_PAYMENT", side: "CREDIT", category: "ACCOUNTS_RECEIVABLE" },
-  bill: { label: "bill", paymentType: "BILL_PAYMENT", side: "DEBIT", category: "ACCOUNTS_PAYABLE" }
+  // What can be applied to a document: a payment, or the credit that lowers the same account.
+  invoice: { label: "invoice", paymentTypes: ["RECEIVE_PAYMENT", "CREDIT_MEMO"], side: "CREDIT", category: "ACCOUNTS_RECEIVABLE" },
+  bill: { label: "bill", paymentTypes: ["BILL_PAYMENT", "VENDOR_CREDIT"], side: "DEBIT", category: "ACCOUNTS_PAYABLE" }
 } as const;
 
 const cents = (value: number | string) => Math.round(Number(value) * 100);
 
-type ApplicationRow = { document_id: string; payment_transaction_id: string; amount: string };
+type ApplicationRow = { document_id: string; payment_transaction_id: string; amount: string; payment_reference: string | null };
 
 async function applicationsFor(kind: DocumentKind, documentIds: string[]): Promise<ApplicationRow[]> {
   if (documentIds.length === 0) return [];
   const sql = getSql();
   return kind === "invoice"
-    ? await sql`select invoice_id as document_id, payment_transaction_id, amount from payment_applications where invoice_id in ${sql(documentIds)} order by created_at`
-    : await sql`select bill_id as document_id, payment_transaction_id, amount from payment_applications where bill_id in ${sql(documentIds)} order by created_at`;
+    ? await sql`select invoice_id as document_id, payment_transaction_id, amount, payment_reference from payment_applications where invoice_id in ${sql(documentIds)} order by created_at`
+    : await sql`select bill_id as document_id, payment_transaction_id, amount, payment_reference from payment_applications where bill_id in ${sql(documentIds)} order by created_at`;
 }
 
 export async function withPayments<T extends { id: string; amount: number }>(kind: DocumentKind, documents: T[]) {
@@ -42,7 +45,7 @@ export async function withPayments<T extends { id: string; amount: number }>(kin
   return documents.map((document) => {
     const payments = rows
       .filter((row) => row.document_id === document.id)
-      .map((row) => ({ transactionId: row.payment_transaction_id, amount: Number(row.amount) }));
+      .map((row) => ({ transactionId: row.payment_transaction_id, amount: Number(row.amount), ...(row.payment_reference ? { reference: row.payment_reference } : {}) }));
     const paid = payments.reduce((sum, payment) => sum + cents(payment.amount), 0);
     return { ...document, payments, paidAmount: paid / 100, openBalance: Math.max(0, cents(document.amount) - paid) / 100 };
   });
@@ -87,10 +90,10 @@ export async function openBalanceCents(kind: DocumentKind, documentId: string, a
   return cents(amount) - rows.reduce((sum, row) => sum + cents(row.amount), 0);
 }
 
-async function record(kind: DocumentKind, documentId: string, ledgerId: string, transactionId: string, amount: number): Promise<void> {
+async function record(kind: DocumentKind, documentId: string, ledgerId: string, transactionId: string, amount: number, reference?: string): Promise<void> {
   const sql = getSql();
-  await sql`insert into payment_applications (ledger_id, invoice_id, bill_id, payment_transaction_id, amount)
-    values (${ledgerId}, ${kind === "invoice" ? documentId : null}, ${kind === "bill" ? documentId : null}, ${transactionId}, ${amount})`;
+  await sql`insert into payment_applications (ledger_id, invoice_id, bill_id, payment_transaction_id, amount, payment_reference)
+    values (${ledgerId}, ${kind === "invoice" ? documentId : null}, ${kind === "bill" ? documentId : null}, ${transactionId}, ${amount}, ${reference || null})`;
   await refreshDocument(kind, documentId);
 }
 
@@ -109,7 +112,7 @@ export async function applyPayment(
   context: Context,
   kind: DocumentKind,
   documentId: string,
-  input: { paymentTransactionId: string; amount: number }
+  input: { paymentTransactionId: string; amount: number; reference?: string }
 ): Promise<void> {
   const rules = KINDS[kind];
   const document = await findDocument(context, kind, documentId);
@@ -119,18 +122,18 @@ export async function applyPayment(
 
   const { accountService, transactionService } = getServices(context);
   const payment = await transactionService.getTransactionById(input.paymentTransactionId);
-  if (payment.type !== rules.paymentType || payment.status !== "POSTED" || payment.reversedAt) {
-    throw new ValidationError(`That transaction isn't a posted payment for a ${rules.label}.`);
+  if (!(rules.paymentTypes as readonly string[]).includes(payment.type) || payment.status !== "POSTED" || payment.reversedAt) {
+    throw new ValidationError(`That transaction isn't a posted payment or credit for a ${rules.label}.`);
   }
   if (payment.payee !== document.contact_name) {
-    throw new ValidationError(`That payment belongs to a different ${kind === "invoice" ? "customer" : "vendor"}.`);
+    throw new ValidationError(`That payment or credit belongs to a different ${kind === "invoice" ? "customer" : "vendor"}.`);
   }
   const accounts = new Set((await accountService.listAccounts()).filter((account) => account.category === rules.category).map((account) => account.id));
   const total = payment.postings.filter((p) => p.type === rules.side && accounts.has(p.accountId)).reduce((sum, p) => sum + cents(p.amount), 0);
   const used = (await getSql()`select coalesce(sum(amount), 0) as used from payment_applications
     where payment_transaction_id = ${payment.id} and ledger_id = ${document.ledger_id}`) as { used: string }[];
   const left = total - cents(used[0]!.used);
-  if (cents(input.amount) > left) throw new ValidationError(`That payment only has ${(left / 100).toFixed(2)} left to apply.`);
+  if (cents(input.amount) > left) throw new ValidationError(`That payment or credit only has ${(left / 100).toFixed(2)} left to apply.`);
 
-  await record(kind, documentId, document.ledger_id, payment.id, input.amount);
+  await record(kind, documentId, document.ledger_id, payment.id, input.amount, input.reference);
 }

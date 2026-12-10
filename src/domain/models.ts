@@ -86,7 +86,12 @@ export const transactionTypeSchema = z.enum([
   "REFUND",
   "EXPENSE",
   "TRANSFER",
-  "JOURNAL_ENTRY"
+  "JOURNAL_ENTRY",
+  // Credits: money owed back. A credit memo lowers what a customer owes, a vendor credit what we owe a vendor,
+  // and a credit card credit is a refund on a card. The first two can be applied to invoices / bills.
+  "CREDIT_MEMO",
+  "VENDOR_CREDIT",
+  "CREDIT_CARD_CREDIT"
 ]);
 
 export const transactionStatusSchema = z.enum([
@@ -223,7 +228,7 @@ export type CreateAccountInput = Pick<
 > & { subtype?: string };
 
 export type UpdateAccountInput = Partial<
-  Pick<Account, "name" | "status" | "subtype" | "allowManualEntries" | "locked" | "sortOrder" | "description">
+  Pick<Account, "name" | "status" | "subtype" | "allowManualEntries" | "locked" | "sortOrder" | "description" | "category">
 >;
 
 export type CreateTransactionInput = Pick<
@@ -261,6 +266,8 @@ export const createAccountInputSchema = z.object({
 
 export const updateAccountInputSchema = z.object({
   name: z.string().min(1).optional(),
+  // Only within a family that keeps the same normal balance (see account-service); a parent's sub-accounts follow it.
+  category: accountCategorySchema.optional(),
   status: accountStatusSchema.optional(),
   subtype: z.string().optional(),
   allowManualEntries: z.boolean().optional(),

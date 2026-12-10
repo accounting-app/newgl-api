@@ -5,7 +5,7 @@ import { getSql } from "../src/infra/postgres/client";
 import { createTestApp, jsonHeaders, readJson } from "./helpers/create-test-app";
 import { createConfirmedUser, deleteUser, localSupabaseStackIsReachable, SUPABASE_URL } from "./helpers/supabase-test-auth";
 
-type Acct = { id: string; name: string; locked?: boolean; sortOrder?: number; description?: string; subtype?: string };
+type Acct = { id: string; name: string; category?: string; currentBalance?: number; locked?: boolean; sortOrder?: number; description?: string; subtype?: string };
 
 describe("Chart of accounts edit mode: lock, move, description", () => {
   let app: Awaited<ReturnType<typeof createTestApp>>["app"];
@@ -33,6 +33,34 @@ describe("Chart of accounts edit mode: lock, move, description", () => {
     expect(res.status).toBe(200);
     expect((await readJson<Acct>(res)).name).toBe("Unlocked thing");
     expect((await app.request(`/api/accounts/${account.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
+  test("an account changes type inside its own group, sub-accounts follow, and the balance stays", async () => {
+    const make = async (code: string, name: string, category: string, openingBalance = 0) => {
+      const res = await app.request("/api/accounts", { method: "POST", headers: jsonHeaders(), body: JSON.stringify({ code, name, category, currency: "USD", openingBalance }) });
+      expect(res.status).toBe(201);
+      return readJson<Acct>(res);
+    };
+    const parent = await make("7801", "Petty funds", "BANK", 100);
+    const child = await make("7802", "Petty funds:Drawer", "BANK");
+    const moved = await patch(parent.id, { category: "OTHER_CURRENT_ASSET" });
+    expect(moved.status).toBe(200);
+    const after = await readJson<Acct>(moved);
+    expect(after.category).toBe("OTHER_CURRENT_ASSET");
+    expect(after.currentBalance).toBe(100);
+    const kid = await readJson<Acct>(await app.request(`/api/accounts/${child.id}`));
+    expect(kid.category).toBe("OTHER_CURRENT_ASSET");
+    // A sub-account can't change on its own, and no account leaves its group.
+    expect((await patch(child.id, { category: "BANK" })).status).toBe(409);
+    expect((await patch(parent.id, { category: "EXPENSE" })).status).toBe(409);
+    expect((await patch(parent.id, { category: "ACCOUNTS_RECEIVABLE" })).status).toBe(409);
+    // Locked accounts keep their type until unlocked.
+    expect((await patch(parent.id, { locked: true })).status).toBe(200);
+    expect((await patch(parent.id, { category: "BANK" })).status).toBe(409);
+    expect((await patch(parent.id, { locked: false, category: "BANK" })).status).toBe(200);
+    // An expense becomes an other expense, and back again.
+    const expense = await create("7803", "Gift basket");
+    expect((await readJson<Acct>(await patch(expense.id, { category: "OTHER_EXPENSE" }))).category).toBe("OTHER_EXPENSE");
   });
 
   test("reorder sets positions and renames a sub-account under a new parent, all at once", async () => {

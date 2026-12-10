@@ -10,7 +10,7 @@ import type { Recurrence, RecurrenceEnd } from "@/shared/utils/recurrence";
 const templateIdParam = zod.object({ templateId: zod.string().uuid() });
 const dateString = zod.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
-const kindSchema = zod.enum(["EXPENSE", "CHECK", "DEPOSIT", "SALES_RECEIPT", "JOURNAL_ENTRY"]);
+const kindSchema = zod.enum(["EXPENSE", "CHECK", "DEPOSIT", "SALES_RECEIPT", "JOURNAL_ENTRY", "BILL"]);
 const modeSchema = zod.enum(["SCHEDULED", "REMINDER", "UNSCHEDULED"]);
 
 // What the ledger needs to post one occurrence: createTransaction's input
@@ -21,7 +21,9 @@ const payloadSchema = zod.object({
   payee: zod.string().optional(),
   accountLabel: zod.string().optional(),
   sourceAccountId: zod.string().optional(),
-  postings: zod.array(zod.object({ accountId: zod.string().min(1), type: zod.enum(["DEBIT", "CREDIT"]), amount: zod.number().positive() })).min(2)
+  postings: zod.array(zod.object({ accountId: zod.string().min(1), type: zod.enum(["DEBIT", "CREDIT"]), amount: zod.number().positive() })).min(2),
+  /** Only for bills: who the bill is from and how long after its date it falls due. */
+  bill: zod.object({ vendorId: zod.string().uuid(), billNumber: zod.string().optional(), dueDays: zod.number().int().min(0).max(365) }).optional()
 });
 
 const scheduleSchema = zod.object({
@@ -370,8 +372,21 @@ export function recurringTemplateRoutes(app: OpenAPIHono): void {
         );
         if (claimed.length === 0) break;
         try {
-          const draft = await transactionService.createTransaction({ ...row.payload, type: row.kind, transactionDate: occurrence });
-          await transactionService.postTransaction(draft.id);
+          const { bill, ...ledgerPayload } = row.payload;
+          if (row.kind === "BILL") {
+            if (!bill) throw new Error("This bill template has no vendor");
+            const dueDate = addDays(occurrence, bill.dueDays);
+            const draft = await transactionService.createTransaction({ ...ledgerPayload, type: "EXPENSE", transactionDate: occurrence, dueDate, referenceNumber: bill.billNumber });
+            const posted = await transactionService.postTransaction(draft.id);
+            const category = ledgerPayload.postings.find((p) => p.type === "DEBIT");
+            const amount = ledgerPayload.postings.filter((p) => p.type === "DEBIT").reduce((sum, p) => sum + p.amount, 0);
+            await sql`
+              insert into bills (ledger_id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id)
+              values (${ledgerId}, ${bill.vendorId}, ${bill.billNumber ?? null}, ${occurrence}, ${dueDate}, ${amount}, ${category?.accountId ?? null}, ${ledgerPayload.memo ?? null}, 'OPEN', ${posted.id})`;
+          } else {
+            const draft = await transactionService.createTransaction({ ...ledgerPayload, type: row.kind, transactionDate: occurrence });
+            await transactionService.postTransaction(draft.id);
+          }
           created += 1;
         } catch (error) {
           failed += 1;
