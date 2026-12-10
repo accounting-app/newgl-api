@@ -92,6 +92,32 @@ describe("Recurring template routes", () => {
     expect(after.nextDate).toBe(addDays(today(), 5));
   });
 
+  test("a bill template posts the payable entry and adds each bill, due after its date", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("recurring-bill");
+    const accounts = await accountIds(headers);
+    const vendor = (await (await post(headers, "/api/vendors", { name: "Landlord Inc" })).json()) as { id: string };
+    const payable = (await (await post(headers, "/api/accounts", { code: "2000", name: "Accounts Payable", category: "ACCOUNTS_PAYABLE", currency: "USD" })).json()) as { id: string };
+    const start = addDays(today(), -10);
+    const created = await post(headers, "/api/recurring-templates", {
+      name: "Rent bill",
+      kind: "BILL",
+      mode: "SCHEDULED",
+      schedule: { unit: "DAY", every: 5, startDate: start, endType: "NONE" },
+      payload: {
+        payee: "Landlord Inc",
+        postings: [{ accountId: accounts.expense, type: "DEBIT", amount: 100 }, { accountId: payable.id, type: "CREDIT", amount: 100 }],
+        bill: { vendorId: vendor.id, dueDays: 30 }
+      }
+    });
+    expect(created.status).toBe(200);
+    expect(((await (await post(headers, "/api/recurring-templates/run")).json()) as { created: number; failed: number })).toEqual({ created: 3, failed: 0 });
+    const bills = (await (await app.request("/api/bills", { headers })).json()) as Array<{ billDate: string; dueDate: string; amount: number; status: string; openBalance: number }>;
+    expect(bills).toHaveLength(3);
+    expect(bills.every((b) => b.status === "OPEN" && b.amount === 100 && b.openBalance === 100)).toBe(true);
+    expect(bills.map((b) => b.dueDate).sort()[0]).toBe(addDays(start, 30));
+  });
+
   test("an end-after-N series stops itself", async () => {
     if (!reachable) return;
     const { headers } = await bootstrapUser("recurring-end");
