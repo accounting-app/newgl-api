@@ -452,7 +452,7 @@ describe("Invoice routes (metadata + real ledger postings, scoped to the active 
     const { headers } = await bootstrapUser("partial");
     const json = { ...headers, "Content-Type": "application/json" };
     const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: json, body: JSON.stringify(body) });
-    type Doc = { id: string; status: string; openBalance: number; paidAmount: number; payments: { transactionId: string; amount: number }[] };
+    type Doc = { id: string; status: string; openBalance: number; paidAmount: number; payments: { transactionId: string; amount: number; reference?: string }[] };
     const customerId = await createCustomer(headers, "Jane Smith");
     const bank = (await findAccount(headers, "BANK"))!;
     const invoice = (await (await post("/api/invoices", { customerId, invoiceDate: "2026-03-01", dueDate: "2026-03-31", amount: 500 })).json()) as Doc;
@@ -479,8 +479,10 @@ describe("Invoice routes (metadata + real ledger postings, scoped to the active 
     ).json()) as { id: string };
     await post(`/api/transactions/${draft.id}/post`, {});
     expect((await post(`/api/invoices/${invoice.id}/apply`, { paymentTransactionId: draft.id, amount: 301 })).status).toBe(400);
-    const paid = (await (await post(`/api/invoices/${invoice.id}/apply`, { paymentTransactionId: draft.id, amount: 300 })).json()) as Doc;
+    const paid = (await (await post(`/api/invoices/${invoice.id}/apply`, { paymentTransactionId: draft.id, amount: 300, reference: "CHK-77" })).json()) as Doc;
     expect(paid.status).toBe("PAID");
+    // The payment's reference number stays on the application; the earlier payment has none.
+    expect(paid.payments.map((p) => p.reference)).toEqual([undefined, "CHK-77"]);
     expect(paid.openBalance).toBe(0);
     expect(paid.payments).toHaveLength(2);
 
