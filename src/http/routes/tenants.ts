@@ -4,24 +4,19 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { LEDGER_FILE, LEDGER_NAME } from "@/configuration";
 import { errorResponseSchema } from "@/domain/models";
 import { getTenantId, getUserEmail, getUserId } from "@/http/context";
-import { defaultDocument, serializeBeancount, starterDocument } from "@/infra/beancount/parser";
+import { serializeBeancount, starterDocument } from "@/infra/beancount/parser";
+import { genericStarterDocument } from "@/infra/beancount/starter-chart";
 import { getSql } from "@/infra/postgres/client";
 import { sha256 } from "@/shared/utils/hash";
 
-// AI_INTEGRATION_PLAN.md Part 3: "reuse whatever seeds data/company.bean
-// today" for every new tenant's starter ledger -- an empty ledger leaves
-// both the register and AI categorization unusable on day one. Every new
-// tenant gets the same sample chart of accounts *and* sample transactions,
-// not just an empty chart of accounts -- there needs to be something to
-// look at. Falls back to a genuinely empty ledger (prior behavior) only if
-// the seed file is ever missing, rather than failing signup outright over a
-// starter-data problem.
+// Every new company starts from a plain starter chart of accounts with no transactions and no balances.
+// (The sample books in data/company.bean are for demos and tests only: set DEMO_STARTER_DATA=true to use them.)
 async function buildBootstrapDocument(tenantName: string) {
-  const seedFile = Bun.file(LEDGER_FILE);
-  if (await seedFile.exists()) {
-    return starterDocument(tenantName, await seedFile.text());
+  if (process.env.DEMO_STARTER_DATA === "true") {
+    const seedFile = Bun.file(LEDGER_FILE);
+    if (await seedFile.exists()) return starterDocument(tenantName, await seedFile.text());
   }
-  return defaultDocument(tenantName);
+  return genericStarterDocument(tenantName);
 }
 
 const tenantSchema = zod.object({

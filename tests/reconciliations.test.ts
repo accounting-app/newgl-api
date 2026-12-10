@@ -36,6 +36,15 @@ describe("Reconciliation routes", () => {
   async function findAccount(headers: HeadersInit, category: string): Promise<{ id: string; name: string }> {
     const accounts = (await (await app.request("/api/accounts", { headers })).json()) as Array<{ id: string; name: string; category: string }>;
     const found = accounts.find((a) => a.category === category);
+    // A new company has no credit card until the owner adds one.
+    if (!found && category === "CREDIT_CARD") {
+      const created = await app.request("/api/accounts", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "2100", name: "Test Card", category: "CREDIT_CARD" })
+      });
+      return (await created.json()) as { id: string; name: string };
+    }
     if (!found) throw new Error(`No account with category ${category} in this company's default template`);
     return found;
   }
