@@ -39,6 +39,24 @@ function assertEditable(account: Account, input: UpdateAccountInput): void {
   }
 }
 
+// QuickBooks only lets an account change type inside its own family; every family keeps the same normal balance,
+// so balances and reports do not change. Receivable, payable and equity accounts stay as they are.
+const TYPE_FAMILIES: Account["category"][][] = [
+  ["BANK", "OTHER_CURRENT_ASSET", "FIXED_ASSET"],
+  ["CREDIT_CARD", "OTHER_CURRENT_LIABILITY", "LONG_TERM_LIABILITY"],
+  ["INCOME", "OTHER_INCOME"],
+  ["EXPENSE", "OTHER_EXPENSE"]
+];
+
+export function canChangeCategory(from: Account["category"], to: Account["category"]): boolean {
+  return TYPE_FAMILIES.some((family) => family.includes(from) && family.includes(to));
+}
+
+/** Sub-accounts are named "Parent:Child", so the ones under `name` are found by that prefix. */
+function subAccountsOf(accounts: Account[], account: Account): Account[] {
+  return accounts.filter((other) => other.id !== account.id && other.name.startsWith(`${account.name}:`));
+}
+
 function findOrCreateOpeningBalanceEquityAccount(store: LedgerStore, createdAt: string): Account {
   const existing = store.accounts.find(
     (account) => account.category === "EQUITY" && account.name === OPENING_BALANCE_EQUITY_NAME
@@ -155,7 +173,30 @@ export class AccountServiceImpl implements AccountService {
     return this.repository.mutate(async (store) => {
       const account = requireAccount(store.accounts, id);
       assertEditable(account, input);
-      Object.assign(account, input, { updatedAt: nowIso() });
+      const { category, ...rest } = input;
+      const retyped = category !== undefined && category !== account.category;
+      if (retyped) {
+        if (account.locked && input.locked !== false) {
+          throw new ConflictError(`"${account.name}" is locked. Unlock it before changing its type.`);
+        }
+        if (account.name.includes(":")) {
+          throw new ConflictError(`"${account.name}" is a sub-account. Change the type of its parent account instead.`);
+        }
+        if (!canChangeCategory(account.category, category)) {
+          throw new ConflictError(`An account of this type can't become ${category}. Accounts only change type inside their own group (for example Bank, Other current assets and Fixed assets).`);
+        }
+        const children = subAccountsOf(store.accounts, account);
+        const stuck = children.find((child) => !canChangeCategory(child.category, category));
+        if (stuck) throw new ConflictError(`Its sub-account "${stuck.name}" can't become ${category}.`);
+        const at = nowIso();
+        for (const child of [account, ...children]) {
+          child.category = category;
+          child.updatedAt = at;
+          const childChart = store.chartAccounts.find((item) => item.id === child.id);
+          if (childChart) Object.assign(childChart, buildChartAccount(child, childChart.createdAt), { updatedAt: at });
+        }
+      }
+      Object.assign(account, rest, { updatedAt: nowIso() });
       const chart = store.chartAccounts.find((item) => item.id === id);
       if (chart) {
         Object.assign(chart, {
