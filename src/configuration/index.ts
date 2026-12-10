@@ -43,6 +43,11 @@ export const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
 export const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
 // Where Stripe sends people back to after onboarding or paying (the web app).
 export const WEB_APP_URL = process.env.WEB_APP_URL || "http://localhost:3010";
+// Bank feeds (Plaid). PLAID_ENV is sandbox until the user asks for production. The key encrypts the bank access tokens stored in the database.
+export const PLAID_CLIENT_ID = process.env.PLAID_CLIENT_ID;
+export const PLAID_SECRET = process.env.PLAID_SECRET;
+export const PLAID_ENV = process.env.PLAID_ENV || "sandbox";
+export const BANK_TOKEN_ENCRYPTION_KEY = process.env.BANK_TOKEN_ENCRYPTION_KEY;
 export const DEBUG_LEDGER_PASSWORD = process.env.DEBUG_LEDGER_PASSWORD ?? "";
 
 // NOTE: Need to swap the accounting config, from UI -> API.
