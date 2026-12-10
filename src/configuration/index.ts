@@ -38,6 +38,11 @@ export const INTERNAL_SERVICE_TOKEN = process.env.INTERNAL_SERVICE_TOKEN;
 // Email (Resend). Both must be set for sending to work; EMAIL_FROM_ADDRESS must be on a domain verified in Resend.
 export const RESEND_API_KEY = process.env.RESEND_API_KEY;
 export const EMAIL_FROM_ADDRESS = process.env.EMAIL_FROM_ADDRESS;
+// Online payments (Stripe Connect). Test keys (sk_test_...) until the user asks for live ones.
+export const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
+export const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
+// Where Stripe sends people back to after onboarding or paying (the web app).
+export const WEB_APP_URL = process.env.WEB_APP_URL || "http://localhost:3010";
 export const DEBUG_LEDGER_PASSWORD = process.env.DEBUG_LEDGER_PASSWORD ?? "";
 
 // NOTE: Need to swap the accounting config, from UI -> API.

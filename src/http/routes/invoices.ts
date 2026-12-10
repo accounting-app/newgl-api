@@ -133,12 +133,12 @@ async function resolveIncomeAccountId(accountService: AccountService, productSer
   return findOrCreateAccountByCategory(accountService, "INCOME", DEFAULT_SALES_INCOME_NAME, DEFAULT_SALES_INCOME_CODE);
 }
 
-async function findOrCreateAccountsReceivableAccount(accountService: AccountService): Promise<string> {
+export async function findOrCreateAccountsReceivableAccount(accountService: AccountService): Promise<string> {
   return findOrCreateAccountByCategory(accountService, "ACCOUNTS_RECEIVABLE", ACCOUNTS_RECEIVABLE_NAME, ACCOUNTS_RECEIVABLE_CODE);
 }
 
 /** Creates a DRAFT transaction and immediately posts it -- same shape bills.ts's postNewTransaction uses. */
-async function postNewTransaction(transactionService: TransactionService, input: Parameters<TransactionService["createTransaction"]>[0]) {
+export async function postNewTransaction(transactionService: TransactionService, input: Parameters<TransactionService["createTransaction"]>[0]) {
   const draft = await transactionService.createTransaction(input);
   return transactionService.postTransaction(draft.id);
 }
