@@ -10,7 +10,7 @@ import type { Recurrence, RecurrenceEnd } from "@/shared/utils/recurrence";
 const templateIdParam = zod.object({ templateId: zod.string().uuid() });
 const dateString = zod.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
-const kindSchema = zod.enum(["EXPENSE", "CHECK", "DEPOSIT", "SALES_RECEIPT", "JOURNAL_ENTRY", "BILL"]);
+const kindSchema = zod.enum(["EXPENSE", "CHECK", "DEPOSIT", "SALES_RECEIPT", "JOURNAL_ENTRY", "BILL", "CREDIT_MEMO", "VENDOR_CREDIT", "CREDIT_CARD_CREDIT"]);
 const modeSchema = zod.enum(["SCHEDULED", "REMINDER", "UNSCHEDULED"]);
 
 // What the ledger needs to post one occurrence: createTransaction's input
