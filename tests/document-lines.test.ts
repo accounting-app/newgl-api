@@ -82,3 +82,36 @@ describe("Invoices and estimates with lines and sales tax", () => {
     expect(empty.status).toBe(400);
   });
 });
+
+describe("Journal entries applied to invoices", () => {
+  test("an adjusting journal entry that credits receivables can close an open invoice", async () => {
+    const app = createApp();
+    if (!(await localSupabaseStackIsReachable())) return;
+    const user = await createConfirmedUser(`adjust-${crypto.randomUUID()}@example.com`, "password123!");
+    const headers = { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" };
+    const post = async <T>(url: string, body?: unknown) => (await (await app.request(url, { method: "POST", headers, body: body ? JSON.stringify(body) : undefined })).json()) as T;
+    const tenant = await post<{ id: string }>("/api/tenants/bootstrap");
+    try {
+      const customer = await post<{ id: string }>("/api/customers", { name: "Gone Ltd" });
+      const invoice = await post<{ id: string }>("/api/invoices", { customerId: customer.id, invoiceDate: "2026-12-01", dueDate: "2026-12-02", amount: 80 });
+      const accounts = (await (await app.request("/api/accounts", { headers })).json()) as { id: string; name: string }[];
+      const id = (name: string) => accounts.find((a) => a.name === name)!.id;
+      const entry = await post<{ id: string }>("/api/transactions", {
+        type: "JOURNAL_ENTRY",
+        transactionDate: "2026-12-14",
+        payee: "Gone Ltd",
+        postings: [
+          { accountId: id("Retained Earnings"), type: "DEBIT", amount: 80 },
+          { accountId: id("Accounts Receivable"), type: "CREDIT", amount: 80 }
+        ]
+      });
+      await post(`/api/transactions/${entry.id}/post`);
+      const applied = await post<{ status: string; openBalance: number }>(`/api/invoices/${invoice.id}/apply`, { paymentTransactionId: entry.id, amount: 80 });
+      expect(applied.status).toBe("PAID");
+      expect(applied.openBalance).toBe(0);
+    } finally {
+      await getSql()`delete from tenants where id = ${tenant.id}`.catch(() => {});
+      await deleteUser(user.id);
+    }
+  });
+});

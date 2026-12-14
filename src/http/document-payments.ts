@@ -23,9 +23,9 @@ export const applyPaymentInputSchema = zod.object({
 });
 
 const KINDS = {
-  // What can be applied to a document: a payment, or the credit that lowers the same account.
-  invoice: { label: "invoice", paymentTypes: ["RECEIVE_PAYMENT", "CREDIT_MEMO"], side: "CREDIT", category: "ACCOUNTS_RECEIVABLE" },
-  bill: { label: "bill", paymentTypes: ["BILL_PAYMENT", "VENDOR_CREDIT"], side: "DEBIT", category: "ACCOUNTS_PAYABLE" }
+  // What can be applied to a document: a payment, a credit, or a journal entry that lowers the same account.
+  invoice: { label: "invoice", paymentTypes: ["RECEIVE_PAYMENT", "CREDIT_MEMO", "JOURNAL_ENTRY"], side: "CREDIT", category: "ACCOUNTS_RECEIVABLE" },
+  bill: { label: "bill", paymentTypes: ["BILL_PAYMENT", "VENDOR_CREDIT", "JOURNAL_ENTRY"], side: "DEBIT", category: "ACCOUNTS_PAYABLE" }
 } as const;
 
 const cents = (value: number | string) => Math.round(Number(value) * 100);
