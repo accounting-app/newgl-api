@@ -60,7 +60,11 @@ const payBillInputSchema = zod.object({
   paymentAccountId: zod.string().min(1),
   paymentDate: zod.string().min(1).optional(),
   /** Left out, the whole open balance is paid. */
-  amount: zod.number().positive().optional()
+  amount: zod.number().positive().optional(),
+  /** The check number. Left out, the payment carries the bill number. */
+  referenceNumber: zod.string().trim().max(40).optional(),
+  /** The check waits to be printed, and gets its number then. */
+  printLater: zod.boolean().optional()
 });
 
 type BillRow = {
@@ -391,7 +395,7 @@ export function billRoutes(app: OpenAPIHono): void {
   app.openapi(payBillRoute, async (context) => {
     const tenantId = getTenantId(context);
     const { billId } = context.req.valid("param");
-    const { paymentAccountId, paymentDate, amount } = context.req.valid("json");
+    const { paymentAccountId, paymentDate, amount, referenceNumber, printLater } = context.req.valid("json");
     const sql = getSql();
     const { accountService, transactionService } = getServices(context);
 
@@ -429,7 +433,8 @@ export function billRoutes(app: OpenAPIHono): void {
         transactionDate: paymentDate ?? new Date().toISOString().slice(0, 10),
         memo: current.memo ?? undefined,
         payee: vendorName,
-        referenceNumber: current.bill_number ?? undefined,
+        referenceNumber: printLater ? undefined : referenceNumber || (current.bill_number ?? undefined),
+        ...(printLater ? { details: { printLater: "1" } } : {}),
         postings: [
           { accountId: apAccountId, type: "DEBIT", amount: paying },
           { accountId: paymentAccountId, type: "CREDIT", amount: paying }
