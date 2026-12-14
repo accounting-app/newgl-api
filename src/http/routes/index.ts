@@ -32,3 +32,4 @@ export { emailRoutes } from "@/http/routes/email";
 export { paymentRoutes } from "@/http/routes/payments";
 export { bankFeedRoutes } from "@/http/routes/bank-feeds";
 export { receiptInboxRoutes } from "@/http/routes/receipt-inbox";
+export { documentRoutes } from "@/http/routes/documents";
