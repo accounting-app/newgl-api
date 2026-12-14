@@ -15,6 +15,7 @@ export { ledgerFileRoutes } from "@/http/routes/ledger-files";
 export { vendorRoutes } from "@/http/routes/vendors";
 export { mileageRoutes } from "@/http/routes/mileage";
 export { billApprovalRoutes } from "@/http/routes/bill-approvals";
+export { companyDataRoutes } from "@/http/routes/company-data";
 export { billRoutes } from "@/http/routes/bills";
 export { receiptRoutes } from "@/http/routes/receipts";
 export { customerRoutes } from "@/http/routes/customers";
