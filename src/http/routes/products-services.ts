@@ -15,6 +15,7 @@ const productSchema = zod.object({
   salesPrice: zod.number().optional(),
   incomeAccountId: zod.string().optional(),
   status: zod.enum(["ACTIVE", "ARCHIVED"]),
+  taxable: zod.boolean(),
   createdAt: zod.string()
 });
 
@@ -23,7 +24,8 @@ const productWritableFields = {
   type: zod.enum(["SERVICE", "PRODUCT"]),
   description: zod.string().trim().min(1).max(1000).optional(),
   salesPrice: zod.number().min(0).optional(),
-  incomeAccountId: zod.string().trim().min(1).optional()
+  incomeAccountId: zod.string().trim().min(1).optional(),
+  taxable: zod.boolean().optional()
 };
 
 const createProductInputSchema = zod.object(productWritableFields);
@@ -35,6 +37,7 @@ const updateProductInputSchema = zod.object({
   description: productWritableFields.description,
   salesPrice: productWritableFields.salesPrice,
   incomeAccountId: productWritableFields.incomeAccountId,
+  taxable: productWritableFields.taxable,
   status: zod.enum(["ACTIVE", "ARCHIVED"]).optional()
 });
 
@@ -46,6 +49,7 @@ type ProductRow = {
   sales_price: string | null;
   income_account_id: string | null;
   status: "ACTIVE" | "ARCHIVED";
+  taxable: boolean;
   created_at: Date;
 };
 
@@ -58,6 +62,7 @@ function serialize(row: ProductRow) {
     salesPrice: row.sales_price != null ? Number(row.sales_price) : undefined,
     incomeAccountId: row.income_account_id ?? undefined,
     status: row.status,
+    taxable: Boolean(row.taxable),
     createdAt: row.created_at.toISOString()
   };
 }
@@ -115,7 +120,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.created_at
+      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.created_at
       from products_services p
       join ledgers l on l.id = p.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -149,9 +154,9 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     }
 
     const [inserted] = await sql`
-      insert into products_services (ledger_id, name, type, description, sales_price, income_account_id)
-      values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${incomeAccountId})
-      returning id, name, type, description, sales_price, income_account_id, status, created_at
+      insert into products_services (ledger_id, name, type, description, sales_price, income_account_id, taxable)
+      values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${incomeAccountId}, ${input.taxable ?? false})
+      returning id, name, type, description, sales_price, income_account_id, status, taxable, created_at
     `;
 
     return context.json(serialize(inserted as ProductRow), 200);
@@ -164,7 +169,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const existingRows = await sql`
-      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status
+      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable
       from products_services p
       join ledgers l on l.id = p.ledger_id
       where l.tenant_id = ${tenantId} and p.id = ${productId}
@@ -181,7 +186,8 @@ export function productServiceRoutes(app: OpenAPIHono): void {
       description: patch.description !== undefined ? patch.description : (current.description ?? undefined),
       salesPrice: patch.salesPrice !== undefined ? patch.salesPrice : current.sales_price != null ? Number(current.sales_price) : undefined,
       incomeAccountId: patch.incomeAccountId !== undefined ? patch.incomeAccountId : (current.income_account_id ?? undefined),
-      status: patch.status ?? current.status
+      status: patch.status ?? current.status,
+      taxable: patch.taxable ?? Boolean(current.taxable)
     };
 
     const [updated] = await sql`
@@ -192,9 +198,10 @@ export function productServiceRoutes(app: OpenAPIHono): void {
         sales_price = ${next.salesPrice ?? null},
         income_account_id = ${next.incomeAccountId ?? null},
         status = ${next.status},
+        taxable = ${next.taxable},
         updated_at = now()
       where id = ${productId}
-      returning id, name, type, description, sales_price, income_account_id, status, created_at
+      returning id, name, type, description, sales_price, income_account_id, status, taxable, created_at
     `;
 
     return context.json(serialize(updated as ProductRow), 200);

@@ -69,6 +69,7 @@ const customerSchema = zod.object({
   terms: zod.enum(TERMS).optional(),
   deliveryOption: zod.enum(DELIVERY_OPTIONS).optional(),
   status: zod.enum(["ACTIVE", "ARCHIVED"]),
+  taxExempt: zod.boolean(),
   ...extraOutputFields,
   createdAt: zod.string()
 });
@@ -84,6 +85,7 @@ const customerWritableFields = {
   parentCustomerId: zod.string().uuid().nullable().optional(),
   billWithParent: zod.boolean().optional(),
   emailMarketingConsent: zod.boolean().optional(),
+  taxExempt: zod.boolean().optional(),
   terms: zod.enum(TERMS).nullable().optional(),
   deliveryOption: zod.enum(DELIVERY_OPTIONS).nullable().optional(),
   ...extraWritableFields
@@ -109,6 +111,7 @@ type CustomerRow = {
   terms: (typeof TERMS)[number] | null;
   delivery_option: (typeof DELIVERY_OPTIONS)[number] | null;
   status: "ACTIVE" | "ARCHIVED";
+  tax_exempt: boolean;
   created_at: Date;
 } & Record<TextColumn, string | null> &
   ExtraRow;
@@ -126,6 +129,7 @@ const CUSTOMER_COLUMNS = [
   "terms",
   "delivery_option",
   "status",
+  "tax_exempt",
   "created_at",
   ...EXTRA_COLUMNS,
   ...TEXT_FIELDS.map(([, column]) => column)
@@ -158,6 +162,7 @@ function serialize(row: CustomerRow) {
     terms: row.terms ?? undefined,
     deliveryOption: row.delivery_option ?? undefined,
     status: row.status,
+    taxExempt: Boolean(row.tax_exempt),
     ...serializeExtras(row),
     createdAt: row.created_at.toISOString()
   };
@@ -332,6 +337,7 @@ export function customerRoutes(app: OpenAPIHono): void {
     values.parent_customer_id = isSub ? (input.parentCustomerId ?? null) : null;
     values.bill_with_parent = isSub ? (input.billWithParent ?? false) : false;
     values.email_marketing_consent = input.emailMarketingConsent ?? false;
+    values.tax_exempt = input.taxExempt ?? false;
     const sameAsBilling = input.shippingSameAsBilling ?? true;
     values.shipping_same_as_billing = sameAsBilling;
     const lines = addressLines({
@@ -394,6 +400,7 @@ export function customerRoutes(app: OpenAPIHono): void {
     if (patch.terms !== undefined) changes.terms = patch.terms;
     if (patch.deliveryOption !== undefined) changes.delivery_option = patch.deliveryOption;
     if (patch.status !== undefined) changes.status = patch.status;
+    if (patch.taxExempt !== undefined) changes.tax_exempt = patch.taxExempt;
     if (patch.emailMarketingConsent !== undefined) changes.email_marketing_consent = patch.emailMarketingConsent;
     if (patch.isSubCustomer !== undefined || patch.parentCustomerId !== undefined || patch.billWithParent !== undefined) {
       changes.is_sub_customer = isSub;

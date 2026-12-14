@@ -115,3 +115,27 @@ describe("Journal entries applied to invoices", () => {
     }
   });
 });
+
+describe("Taxable items, exempt customers and trip vehicles", () => {
+  test("the flags and the vehicle are saved and returned", async () => {
+    const app = createApp();
+    if (!(await localSupabaseStackIsReachable())) return;
+    const user = await createConfirmedUser(`flags-${crypto.randomUUID()}@example.com`, "password123!");
+    const headers = { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" };
+    const send = async <T>(method: string, url: string, body?: unknown) => (await (await app.request(url, { method, headers, body: body ? JSON.stringify(body) : undefined })).json()) as T;
+    const tenant = await send<{ id: string }>("POST", "/api/tenants/bootstrap");
+    try {
+      const item = await send<{ id: string; taxable: boolean }>("POST", "/api/products-services", { name: "Taxed", type: "PRODUCT", taxable: true });
+      expect(item.taxable).toBe(true);
+      expect((await send<{ taxable: boolean }>("PATCH", `/api/products-services/${item.id}`, { name: "Still taxed" })).taxable).toBe(true);
+      const customer = await send<{ id: string; taxExempt: boolean }>("POST", "/api/customers", { name: "Charity", taxExempt: true });
+      expect(customer.taxExempt).toBe(true);
+      expect((await send<{ taxExempt: boolean }>("PATCH", `/api/customers/${customer.id}`, { taxExempt: false })).taxExempt).toBe(false);
+      const trip = await send<{ vehicle?: string }>("POST", "/api/mileage-entries", { date: "2026-12-14", miles: 3, ratePerMile: 0.7, type: "BUSINESS", vehicle: "Van" });
+      expect(trip.vehicle).toBe("Van");
+    } finally {
+      await getSql()`delete from tenants where id = ${tenant.id}`.catch(() => {});
+      await deleteUser(user.id);
+    }
+  });
+});
