@@ -35,13 +35,22 @@ function ensureAccountsActive(store: import("@/domain/models").LedgerStore, tran
   });
 }
 
+/**
+ * A transaction has to move money between accounts, or between locations: one account can be debited in one
+ * location and credited in another (a location allocation).
+ */
+function movesSomething(input: Pick<CreateTransactionInput, "postings" | "details">): boolean {
+  const places = input.postings.map((posting) => JSON.stringify([posting.accountId, (posting.details?.location ?? input.details?.location ?? "").trim().toLowerCase()]));
+  return new Set(places).size >= 2;
+}
+
 export class TransactionServiceImpl implements TransactionService {
   constructor(private readonly repository: LedgerRepository) {}
 
   async createTransaction(input: CreateTransactionInput): Promise<Transaction> {
     return this.repository.mutate(async (store) => {
       validateDoubleEntry(input.postings);
-      if (new Set(input.postings.map((posting) => posting.accountId)).size < 2) {
+      if (!movesSomething(input)) {
         throw new ValidationError("A transaction must affect at least two different accounts.");
       }
       validateTransactionPeriod(input.transactionDate);
@@ -107,7 +116,7 @@ export class TransactionServiceImpl implements TransactionService {
         throw new ValidationError(`Transaction ${id} has been reversed and cannot be edited.`);
       }
       validateDoubleEntry(input.postings);
-      if (new Set(input.postings.map((posting) => posting.accountId)).size < 2) {
+      if (!movesSomething(input)) {
         throw new ValidationError("A transaction must affect at least two different accounts.");
       }
       validateTransactionPeriod(input.transactionDate);
