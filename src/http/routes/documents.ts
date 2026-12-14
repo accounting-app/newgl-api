@@ -172,8 +172,8 @@ export function documentRoutes(app: OpenAPIHono): void {
       update documents set
         contact_id = ${patch.contactId ?? current.contact_id},
         doc_number = ${patch.docNumber === undefined ? current.doc_number : patch.docNumber || null},
-        doc_date = ${patch.docDate ?? current.doc_date},
-        due_date = ${patch.dueDate ?? current.due_date},
+        doc_date = ${patch.docDate ?? day(current.doc_date)},
+        due_date = ${patch.dueDate ?? (current.due_date ? day(current.due_date) : null)},
         lines = ${JSON.stringify(totals.lines)}::text::jsonb,
         tax_rate = ${totals.taxRate},
         tax_amount = ${totals.taxAmount},
