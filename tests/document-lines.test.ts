@@ -139,3 +139,28 @@ describe("Taxable items, exempt customers and trip vehicles", () => {
     }
   });
 });
+
+describe("Class, location and tax on a bill", () => {
+  test("are saved on the bill and written on its ledger entry", async () => {
+    const app = createApp();
+    if (!(await localSupabaseStackIsReachable())) return;
+    const user = await createConfirmedUser(`billtags-${crypto.randomUUID()}@example.com`, "password123!");
+    const headers = { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" };
+    const send = async <T>(method: string, url: string, body?: unknown) => (await (await app.request(url, { method, headers, body: body ? JSON.stringify(body) : undefined })).json()) as T;
+    const tenant = await send<{ id: string }>("POST", "/api/tenants/bootstrap");
+    try {
+      const vendor = await send<{ id: string }>("POST", "/api/vendors", { name: "Supplier" });
+      const accounts = await send<{ id: string; category: string }[]>("GET", "/api/accounts");
+      const expense = accounts.find((a) => a.category === "EXPENSE")!;
+      const bill = await send<{ className?: string; location?: string; taxAmount?: number; postedTransactionId: string }>("POST", "/api/bills", { vendorId: vendor.id, billDate: "2026-12-14", dueDate: "2026-12-30", amount: 107, taxAmount: 7, categoryAccountId: expense.id, className: "Retail", location: "North" });
+      expect([bill.className, bill.location, bill.taxAmount]).toEqual(["Retail", "North", 7]);
+      const txns = await send<{ id: string; details?: Record<string, string>; postings: { details?: Record<string, string> }[] }[]>("GET", "/api/transactions");
+      const entry = txns.find((t) => t.id === bill.postedTransactionId)!;
+      expect(entry.details?.location).toBe("North");
+      expect(entry.postings.some((p) => p.details?.class === "Retail")).toBe(true);
+    } finally {
+      await getSql()`delete from tenants where id = ${tenant.id}`.catch(() => {});
+      await deleteUser(user.id);
+    }
+  });
+});
