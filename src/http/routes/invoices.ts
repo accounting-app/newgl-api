@@ -5,6 +5,7 @@ import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import type { AccountService, TransactionService } from "@/application/contracts";
 import { getSql } from "@/infra/postgres/client";
+import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Totals } from "@/http/document-lines";
 import { applyPayment, applyPaymentInputSchema, hasPayments, openBalanceCents, paymentFieldsSchema, recordNewPayment, withPayments } from "@/http/document-payments";
 
 const invoiceIdParam = zod.object({ invoiceId: zod.string().uuid() });
@@ -22,6 +23,7 @@ const invoiceSchema = zod.object({
   postedTransactionId: zod.string().optional(),
   paymentTransactionId: zod.string().optional(),
   createdAt: zod.string(),
+  ...lineOutputFields,
   ...paymentFieldsSchema
 });
 
@@ -30,10 +32,12 @@ const createInvoiceInputSchema = zod.object({
   invoiceNumber: zod.string().trim().min(1).max(100).optional(),
   invoiceDate: zod.string().min(1),
   dueDate: zod.string().min(1),
-  amount: zod.number().positive(),
+  /** Left out when `lines` are given: the total is then worked out from them. */
+  amount: zod.number().positive().optional(),
   productServiceId: zod.string().uuid().optional(),
-  memo: zod.string().trim().min(1).max(1000).optional()
-});
+  memo: zod.string().trim().min(1).max(1000).optional(),
+  ...lineInputFields
+}).refine((input) => input.lines !== undefined || input.amount !== undefined, { message: "Give an amount or at least one line" });
 
 const updateInvoiceInputSchema = zod.object({
   customerId: zod.string().uuid().optional(),
@@ -42,7 +46,8 @@ const updateInvoiceInputSchema = zod.object({
   dueDate: zod.string().min(1).optional(),
   amount: zod.number().positive().optional(),
   productServiceId: zod.string().uuid().optional(),
-  memo: zod.string().trim().min(1).max(1000).optional()
+  memo: zod.string().trim().min(1).max(1000).optional(),
+  ...lineInputFields
 });
 
 const payInvoiceInputSchema = zod.object({
@@ -65,6 +70,9 @@ type InvoiceRow = {
   posted_transaction_id: string | null;
   payment_transaction_id: string | null;
   created_at: Date;
+  lines: unknown;
+  tax_rate: string | null;
+  tax_amount: string | null;
 };
 
 function serialize(row: InvoiceRow) {
@@ -80,7 +88,8 @@ function serialize(row: InvoiceRow) {
     status: row.status,
     postedTransactionId: row.posted_transaction_id ?? undefined,
     paymentTransactionId: row.payment_transaction_id ?? undefined,
-    createdAt: row.created_at.toISOString()
+    createdAt: row.created_at.toISOString(),
+    ...lineColumns(row)
   };
 }
 
@@ -92,7 +101,7 @@ const DEFAULT_SALES_INCOME_CODE = "4010";
 /** Mirrors bills.ts's findOrCreateAccountsPayableAccount -- not every company template includes an Accounts Receivable account (see company-templates.ts). */
 async function findOrCreateAccountByCategory(
   accountService: AccountService,
-  category: "ACCOUNTS_RECEIVABLE" | "INCOME",
+  category: "ACCOUNTS_RECEIVABLE" | "INCOME" | "OTHER_CURRENT_LIABILITY",
   name: string,
   code: string
 ): Promise<string> {
@@ -131,6 +140,39 @@ async function resolveIncomeAccountId(accountService: AccountService, productSer
     if (incomeAccountId) return incomeAccountId;
   }
   return findOrCreateAccountByCategory(accountService, "INCOME", DEFAULT_SALES_INCOME_NAME, DEFAULT_SALES_INCOME_CODE);
+}
+
+const SALES_TAX_NAME = "Sales Tax Payable";
+
+/**
+ * The ledger entry for an invoice: Accounts Receivable for the total, one credit per income account
+ * (lines that share an account are added up) and the tax into Sales Tax Payable.
+ */
+async function invoicePostings(accountService: AccountService, totals: Totals, productServiceId: string | undefined) {
+  const arAccountId = await findOrCreateAccountsReceivableAccount(accountService);
+  const credits = new Map<string, number>();
+  const lines = totals.lines ?? [{ productServiceId, amount: totals.amount }];
+  for (const line of lines) {
+    const accountId = await resolveIncomeAccountId(accountService, line.productServiceId);
+    credits.set(accountId, (credits.get(accountId) ?? 0) + Math.round(line.amount * 100));
+  }
+  if (totals.taxAmount > 0) {
+    const taxAccountId = await findOrCreateAccountByCategory(accountService, "OTHER_CURRENT_LIABILITY", SALES_TAX_NAME, "2200");
+    credits.set(taxAccountId, (credits.get(taxAccountId) ?? 0) + Math.round(totals.taxAmount * 100));
+  }
+  return [
+    { accountId: arAccountId, type: "DEBIT" as const, amount: totals.amount },
+    ...[...credits].map(([accountId, amountCents]) => ({ accountId, type: "CREDIT" as const, amount: amountCents / 100 }))
+  ];
+}
+
+async function missingProduct(ledgerId: string, ids: (string | undefined)[]): Promise<string | undefined> {
+  const sql = getSql();
+  for (const id of new Set(ids.filter(Boolean) as string[])) {
+    const rows = await sql`select id from products_services where id = ${id} and ledger_id = ${ledgerId} limit 1`;
+    if (rows.length === 0) return id;
+  }
+  return undefined;
 }
 
 export async function findOrCreateAccountsReceivableAccount(accountService: AccountService): Promise<string> {
@@ -224,7 +266,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     const rows = await sql`
       select i.id, i.customer_id, i.product_service_id, i.invoice_number, i.invoice_date, i.due_date,
-             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at
+             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount
       from invoices i
       join ledgers l on l.id = i.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -255,12 +297,12 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     }
     const customerName = (customerRows[0] as { name: string }).name;
 
-    if (input.productServiceId) {
-      const productRows = await sql`select id from products_services where id = ${input.productServiceId} and ledger_id = ${ledgerId} limit 1`;
-      if (productRows.length === 0) {
-        return context.json({ error: `No product/service '${input.productServiceId}' for this company` }, 404);
-      }
-    }
+    const unknownProduct = await missingProduct(ledgerId, [input.productServiceId, ...(input.lines ?? []).map((line) => line.productServiceId)]);
+    if (unknownProduct) return context.json({ error: `No product/service '${unknownProduct}' for this company` }, 404);
+    const totals: Totals = input.lines
+      ? totalsFromLines(input.lines, input.taxRate ?? null)
+      : { lines: null, taxRate: null, taxAmount: 0, amount: input.amount! };
+    const productServiceId = input.productServiceId ?? input.lines?.find((line) => line.productServiceId)?.productServiceId;
 
     // No number typed: use the next one after the highest numeric invoice number (starting at 1001).
     let invoiceNumber = input.invoiceNumber;
@@ -272,8 +314,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     let postedTransactionId: string;
     try {
-      const arAccountId = await findOrCreateAccountsReceivableAccount(accountService);
-      const incomeAccountId = await resolveIncomeAccountId(accountService, input.productServiceId);
+      const postings = await invoicePostings(accountService, totals, productServiceId);
       const posted = await postNewTransaction(transactionService, {
         // Not SALES_RECEIPT -- that type means "cash received immediately,
         // no AR" in this domain's own vocabulary (see domain/models.ts's
@@ -288,10 +329,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
         memo: input.memo,
         payee: customerName,
         referenceNumber: invoiceNumber,
-        postings: [
-          { accountId: arAccountId, type: "DEBIT", amount: input.amount },
-          { accountId: incomeAccountId, type: "CREDIT", amount: input.amount }
-        ]
+        postings
       });
       postedTransactionId = posted.id;
     } catch (error) {
@@ -300,13 +338,14 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     }
 
     const [inserted] = await sql`
-      insert into invoices (ledger_id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id)
+      insert into invoices (ledger_id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, lines, tax_rate, tax_amount)
       values (
-        ${ledgerId}, ${input.customerId}, ${input.productServiceId ?? null}, ${invoiceNumber},
-        ${input.invoiceDate}, ${input.dueDate}, ${input.amount}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId}
+        ${ledgerId}, ${input.customerId}, ${productServiceId ?? null}, ${invoiceNumber},
+        ${input.invoiceDate}, ${input.dueDate}, ${totals.amount}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId},
+        ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb, ${totals.taxRate}, ${totals.taxAmount}
       )
       returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
-                posted_transaction_id, payment_transaction_id, created_at
+                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
     `;
 
     return context.json((await withPayments("invoice", [serialize(inserted as InvoiceRow)]))[0]!, 200);
@@ -321,7 +360,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     const existingRows = await sql`
       select i.id, i.customer_id, i.product_service_id, i.invoice_number, i.invoice_date, i.due_date,
-             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at
+             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount
       from invoices i
       join ledgers l on l.id = i.ledger_id
       where l.tenant_id = ${tenantId} and i.id = ${invoiceId}
@@ -335,19 +374,33 @@ export function invoiceRoutes(app: OpenAPIHono): void {
       return context.json({ error: "This invoice has payments and can no longer be edited" }, 409);
     }
 
+    const currentLines = lineColumns(current);
+    // Lines replace the total; a new total on its own turns the invoice back into a one-amount invoice.
+    const nextLines = patch.lines ?? (patch.amount !== undefined ? undefined : currentLines.lines);
+    const totals: Totals = nextLines
+      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null)
+      : { lines: null, taxRate: null, taxAmount: 0, amount: patch.amount ?? Number(current.amount) };
+    if (patch.lines) {
+      const [ledger] = await sql`select ledger_id from invoices where id = ${invoiceId}`;
+      const unknownProduct = await missingProduct((ledger as { ledger_id: string }).ledger_id, patch.lines.map((line) => line.productServiceId));
+      if (unknownProduct) return context.json({ error: `No product/service '${unknownProduct}' for this company` }, 404);
+    }
+
     const next = {
       customerId: patch.customerId ?? current.customer_id,
       productServiceId: patch.productServiceId !== undefined ? patch.productServiceId : (current.product_service_id ?? undefined),
       invoiceNumber: patch.invoiceNumber !== undefined ? patch.invoiceNumber : (current.invoice_number ?? undefined),
       invoiceDate: patch.invoiceDate ?? current.invoice_date.toISOString().slice(0, 10),
       dueDate: patch.dueDate ?? current.due_date.toISOString().slice(0, 10),
-      amount: patch.amount ?? Number(current.amount),
+      amount: totals.amount,
       memo: patch.memo !== undefined ? patch.memo : (current.memo ?? undefined)
     };
 
     const needsRepost =
       current.posted_transaction_id != null &&
       (next.amount !== Number(current.amount) ||
+        patch.lines !== undefined ||
+        patch.taxRate !== undefined ||
         next.productServiceId !== (current.product_service_id ?? undefined) ||
         next.invoiceDate !== current.invoice_date.toISOString().slice(0, 10));
 
@@ -357,8 +410,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
         await transactionService.voidTransaction(current.posted_transaction_id);
         const customerRows = await sql`select name from customers where id = ${next.customerId} limit 1`;
         const customerName = customerRows.length > 0 ? (customerRows[0] as { name: string }).name : undefined;
-        const arAccountId = await findOrCreateAccountsReceivableAccount(accountService);
-        const incomeAccountId = await resolveIncomeAccountId(accountService, next.productServiceId);
+        const postings = await invoicePostings(accountService, totals, next.productServiceId);
         const posted = await postNewTransaction(transactionService, {
           type: "JOURNAL_ENTRY",
           transactionDate: next.invoiceDate,
@@ -366,10 +418,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
           memo: next.memo,
           payee: customerName,
           referenceNumber: next.invoiceNumber,
-          postings: [
-            { accountId: arAccountId, type: "DEBIT", amount: next.amount },
-            { accountId: incomeAccountId, type: "CREDIT", amount: next.amount }
-          ]
+          postings
         });
         postedTransactionId = posted.id;
       } catch (error) {
@@ -386,12 +435,15 @@ export function invoiceRoutes(app: OpenAPIHono): void {
         invoice_date = ${next.invoiceDate},
         due_date = ${next.dueDate},
         amount = ${next.amount},
+        lines = ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb,
+        tax_rate = ${totals.taxRate},
+        tax_amount = ${totals.taxAmount},
         memo = ${next.memo ?? null},
         posted_transaction_id = ${postedTransactionId},
         updated_at = now()
       where id = ${invoiceId}
       returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
-                posted_transaction_id, payment_transaction_id, created_at
+                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
     `;
 
     return context.json((await withPayments("invoice", [serialize(updated as InvoiceRow)]))[0]!, 200);
@@ -406,7 +458,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     const existingRows = await sql`
       select i.id, i.customer_id, i.product_service_id, i.invoice_number, i.invoice_date, i.due_date,
-             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at
+             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount
       from invoices i
       join ledgers l on l.id = i.ledger_id
       where l.tenant_id = ${tenantId} and i.id = ${invoiceId}
@@ -451,7 +503,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     await recordNewPayment(context, "invoice", invoiceId, paymentTransactionId, paying);
     const [updated] = await sql`
       select id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
-             posted_transaction_id, payment_transaction_id, created_at
+             posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
       from invoices where id = ${invoiceId}
     `;
 
@@ -462,7 +514,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     const { invoiceId } = context.req.valid("param");
     await applyPayment(context, "invoice", invoiceId, context.req.valid("json"));
     const [updated] = await getSql()`
-      select id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, payment_transaction_id, created_at
+      select id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
       from invoices where id = ${invoiceId}
     `;
     return context.json((await withPayments("invoice", [serialize(updated as InvoiceRow)]))[0]!, 200);
