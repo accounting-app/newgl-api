@@ -5,6 +5,7 @@ import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import type { AccountService, TransactionService } from "@/application/contracts";
 import { getSql } from "@/infra/postgres/client";
+import { requireApproved } from "@/http/routes/bill-approvals";
 import { applyPayment, applyPaymentInputSchema, hasPayments, openBalanceCents, paymentFieldsSchema, recordNewPayment, withPayments } from "@/http/document-payments";
 
 const billIdParam = zod.object({ billId: zod.string().uuid() });
@@ -334,6 +335,10 @@ export function billRoutes(app: OpenAPIHono): void {
         (next.className || null) !== current.class_name ||
         (next.location || null) !== current.location);
 
+    if (next.amount !== Number(current.amount) || next.categoryAccountId !== current.category_account_id || next.vendorId !== current.vendor_id) {
+      await sql`update bills set bill_approved_by = null, bill_approved_at = null, payment_approved_by = null, payment_approved_at = null where id = ${billId}`;
+    }
+
     let postedTransactionId = current.posted_transaction_id;
     if (needsRepost && current.posted_transaction_id) {
       try {
@@ -406,6 +411,8 @@ export function billRoutes(app: OpenAPIHono): void {
       return context.json({ error: `This bill is ${current.status.toLowerCase()}, not open` }, 409);
     }
 
+    await requireApproved(context, billId);
+
     const open = await openBalanceCents("bill", billId, current.amount);
     const paying = amount === undefined ? open / 100 : amount;
     if (Math.round(paying * 100) > open) {
@@ -446,7 +453,11 @@ export function billRoutes(app: OpenAPIHono): void {
 
   app.openapi(applyBillPaymentRoute, async (context) => {
     const { billId } = context.req.valid("param");
-    await applyPayment(context, "bill", billId, context.req.valid("json"));
+    const input = context.req.valid("json");
+    // Money paid out needs the approvals; a vendor credit or an adjusting entry does not.
+    const source = await getServices(context).transactionService.getTransactionById(input.paymentTransactionId);
+    if (source.type === "BILL_PAYMENT") await requireApproved(context, billId);
+    await applyPayment(context, "bill", billId, input);
     const [updated] = await getSql()`
       select id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id, payment_transaction_id, created_at
       from bills where id = ${billId}
