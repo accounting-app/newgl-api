@@ -25,6 +25,8 @@ export type RegisterEntryUpdateInput = Pick<RegisterEntry, "date" | "refNumber" 
   deposit?: number;
   reconcileStatus?: ReconcileStatus;
   counterpartyAccountId?: string;
+  className?: string;
+  location?: string;
 };
 
 function isSplit(store: LedgerStore, entry: RegisterEntry): boolean {
@@ -184,9 +186,27 @@ function applyRegisterEntryUpdate(store: LedgerStore, entry: RegisterEntry, inpu
     }
   }
 
+  if (transaction) {
+    // Location belongs to the transaction; class to its lines, other than the one on this register's account.
+    if (input.location !== undefined) transaction.details = withDetail(transaction.details, "location", input.location);
+    if (input.className !== undefined) {
+      const className = input.className;
+      transaction.postings = transaction.postings.map((posting) =>
+        posting.accountId === entry.accountId ? posting : { ...posting, details: withDetail(posting.details, "class", className) }
+      );
+    }
+  }
+
   const accountIds = [...affectedAccountIds];
   accountIds.forEach((accountId) => recalculateRunningBalances(store, accountId));
   updateAccountBalances(store, accountIds);
+}
+
+/** `details` with `key` set, or removed when the value is blank. */
+function withDetail(details: Record<string, string> | undefined, key: string, value: string): Record<string, string> | undefined {
+  const rest = Object.fromEntries(Object.entries(details ?? {}).filter(([name]) => name !== key));
+  const next = value.trim() ? { ...rest, [key]: value.trim() } : rest;
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 /** Removes the entries' whole transactions from the store and rebalances every account they touched. */

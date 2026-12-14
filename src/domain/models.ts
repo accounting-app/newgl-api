@@ -391,7 +391,10 @@ export const batchUpdateRegisterEntriesInputSchema = z.object({
         payee: z.string().optional(),
         memo: z.string().optional(),
         reconcileStatus: reconcileStatusSchema.optional(),
-        counterpartyAccountId: z.string().uuid().optional()
+        counterpartyAccountId: z.string().uuid().optional(),
+        /** An empty string clears it; leaving it out keeps what is there. */
+        className: z.string().max(200).optional(),
+        location: z.string().max(200).optional()
       })
     )
     .min(1)
