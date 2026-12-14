@@ -16,6 +16,7 @@ const billSchema = zod.object({
   billDate: zod.string(),
   dueDate: zod.string(),
   amount: zod.number(),
+  taxAmount: zod.number().optional(),
   categoryAccountId: zod.string(),
   memo: zod.string().optional(),
   status: zod.enum(["DRAFT", "OPEN", "PAID"]),
@@ -31,6 +32,8 @@ const createBillInputSchema = zod.object({
   billDate: zod.string().min(1),
   dueDate: zod.string().min(1),
   amount: zod.number().positive(),
+  /** Sales tax included in the amount. */
+  taxAmount: zod.number().min(0).optional(),
   categoryAccountId: zod.string().min(1),
   memo: zod.string().trim().min(1).max(1000).optional()
 });
@@ -41,6 +44,7 @@ const updateBillInputSchema = zod.object({
   billDate: zod.string().min(1).optional(),
   dueDate: zod.string().min(1).optional(),
   amount: zod.number().positive().optional(),
+  taxAmount: zod.number().min(0).optional(),
   categoryAccountId: zod.string().min(1).optional(),
   memo: zod.string().trim().min(1).max(1000).optional()
 });
@@ -59,6 +63,7 @@ type BillRow = {
   bill_date: Date;
   due_date: Date;
   amount: string;
+  tax_amount: string;
   category_account_id: string;
   memo: string | null;
   status: "DRAFT" | "OPEN" | "PAID";
@@ -75,6 +80,7 @@ function serialize(row: BillRow) {
     billDate: row.bill_date.toISOString().slice(0, 10),
     dueDate: row.due_date.toISOString().slice(0, 10),
     amount: Number(row.amount),
+    taxAmount: Number(row.tax_amount) || undefined,
     categoryAccountId: row.category_account_id,
     memo: row.memo ?? undefined,
     status: row.status,
@@ -206,7 +212,7 @@ export function billRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.category_account_id,
+      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.tax_amount, b.category_account_id,
              b.memo, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
       from bills b
       join ledgers l on l.id = b.ledger_id
@@ -260,12 +266,12 @@ export function billRoutes(app: OpenAPIHono): void {
     }
 
     const [inserted] = await sql`
-      insert into bills (ledger_id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id)
+      insert into bills (ledger_id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id, tax_amount)
       values (
         ${ledgerId}, ${input.vendorId}, ${input.billNumber ?? null}, ${input.billDate}, ${input.dueDate},
-        ${input.amount}, ${input.categoryAccountId}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId}
+        ${input.amount}, ${input.categoryAccountId}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId}, ${input.taxAmount ?? 0}
       )
-      returning id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status,
+      returning id, vendor_id, bill_number, bill_date, due_date, amount, tax_amount, category_account_id, memo, status,
                 posted_transaction_id, payment_transaction_id, created_at
     `;
 
@@ -280,7 +286,7 @@ export function billRoutes(app: OpenAPIHono): void {
     const { accountService, transactionService } = getServices(context);
 
     const existingRows = await sql`
-      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.category_account_id,
+      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.tax_amount, b.category_account_id,
              b.memo, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
       from bills b
       join ledgers l on l.id = b.ledger_id
@@ -301,6 +307,7 @@ export function billRoutes(app: OpenAPIHono): void {
       billDate: patch.billDate ?? current.bill_date.toISOString().slice(0, 10),
       dueDate: patch.dueDate ?? current.due_date.toISOString().slice(0, 10),
       amount: patch.amount ?? Number(current.amount),
+      taxAmount: patch.taxAmount ?? Number(current.tax_amount),
       categoryAccountId: patch.categoryAccountId ?? current.category_account_id,
       memo: patch.memo !== undefined ? patch.memo : (current.memo ?? undefined)
     };
@@ -345,12 +352,13 @@ export function billRoutes(app: OpenAPIHono): void {
         bill_date = ${next.billDate},
         due_date = ${next.dueDate},
         amount = ${next.amount},
+        tax_amount = ${next.taxAmount},
         category_account_id = ${next.categoryAccountId},
         memo = ${next.memo ?? null},
         posted_transaction_id = ${postedTransactionId},
         updated_at = now()
       where id = ${billId}
-      returning id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status,
+      returning id, vendor_id, bill_number, bill_date, due_date, amount, tax_amount, category_account_id, memo, status,
                 posted_transaction_id, payment_transaction_id, created_at
     `;
 
@@ -365,7 +373,7 @@ export function billRoutes(app: OpenAPIHono): void {
     const { accountService, transactionService } = getServices(context);
 
     const existingRows = await sql`
-      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.category_account_id,
+      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.tax_amount, b.category_account_id,
              b.memo, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
       from bills b
       join ledgers l on l.id = b.ledger_id
@@ -410,7 +418,7 @@ export function billRoutes(app: OpenAPIHono): void {
 
     await recordNewPayment(context, "bill", billId, paymentTransactionId, paying);
     const [updated] = await sql`
-      select id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status,
+      select id, vendor_id, bill_number, bill_date, due_date, amount, tax_amount, category_account_id, memo, status,
              posted_transaction_id, payment_transaction_id, created_at
       from bills where id = ${billId}
     `;
