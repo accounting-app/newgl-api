@@ -23,6 +23,9 @@ import {
   ledgerFileRoutes,
   vendorRoutes,
   mileageRoutes,
+  billApprovalRoutes,
+  companyDataRoutes,
+  documentRoutes,
   billRoutes,
   receiptRoutes,
   customerRoutes,
@@ -81,6 +84,9 @@ export function createApp(defaultServices?: ServiceContainer) {
   ledgerFileRoutes(app);
   vendorRoutes(app);
   mileageRoutes(app);
+  billApprovalRoutes(app);
+  companyDataRoutes(app);
+  documentRoutes(app);
   billRoutes(app);
   receiptRoutes(app);
   customerRoutes(app);

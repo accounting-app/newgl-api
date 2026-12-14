@@ -16,6 +16,7 @@ const mileageEntrySchema = zod.object({
   startAddress: zod.string().optional(),
   endAddress: zod.string().optional(),
   purpose: zod.string().optional(),
+  vehicle: zod.string().optional(),
   createdAt: zod.string()
 });
 
@@ -26,7 +27,8 @@ const createMileageEntryInputSchema = zod.object({
   type: zod.enum(["BUSINESS", "PERSONAL"]),
   startAddress: zod.string().trim().min(1).max(500).optional(),
   endAddress: zod.string().trim().min(1).max(500).optional(),
-  purpose: zod.string().trim().min(1).max(500).optional()
+  purpose: zod.string().trim().min(1).max(500).optional(),
+  vehicle: zod.string().trim().min(1).max(200).optional()
 });
 
 type MileageEntryRow = {
@@ -38,6 +40,7 @@ type MileageEntryRow = {
   start_address: string | null;
   end_address: string | null;
   purpose: string | null;
+  vehicle: string | null;
   created_at: Date;
 };
 
@@ -54,6 +57,7 @@ function serialize(row: MileageEntryRow) {
     startAddress: row.start_address ?? undefined,
     endAddress: row.end_address ?? undefined,
     purpose: row.purpose ?? undefined,
+    vehicle: row.vehicle ?? undefined,
     createdAt: row.created_at.toISOString()
   };
 }
@@ -102,7 +106,7 @@ export function mileageRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select m.id, m.date, m.miles, m.rate_per_mile, m.type, m.start_address, m.end_address, m.purpose, m.created_at
+      select m.id, m.date, m.miles, m.rate_per_mile, m.type, m.start_address, m.end_address, m.purpose, m.vehicle, m.created_at
       from mileage_entries m
       join ledgers l on l.id = m.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -127,12 +131,12 @@ export function mileageRoutes(app: OpenAPIHono): void {
     const ledgerId = (ledgerRows[0] as { id: string }).id;
 
     const [inserted] = await sql`
-      insert into mileage_entries (ledger_id, date, miles, rate_per_mile, type, start_address, end_address, purpose)
+      insert into mileage_entries (ledger_id, date, miles, rate_per_mile, type, start_address, end_address, purpose, vehicle)
       values (
         ${ledgerId}, ${input.date}, ${input.miles}, ${input.ratePerMile}, ${input.type},
-        ${input.startAddress ?? null}, ${input.endAddress ?? null}, ${input.purpose ?? null}
+        ${input.startAddress ?? null}, ${input.endAddress ?? null}, ${input.purpose ?? null}, ${input.vehicle ?? null}
       )
-      returning id, date, miles, rate_per_mile, type, start_address, end_address, purpose, created_at
+      returning id, date, miles, rate_per_mile, type, start_address, end_address, purpose, vehicle, created_at
     `;
 
     return context.json(serialize(inserted as MileageEntryRow), 200);

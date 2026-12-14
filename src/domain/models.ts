@@ -228,8 +228,8 @@ export type CreateAccountInput = Pick<
 > & { subtype?: string };
 
 export type UpdateAccountInput = Partial<
-  Pick<Account, "name" | "status" | "subtype" | "allowManualEntries" | "locked" | "sortOrder" | "description" | "category">
->;
+  Pick<Account, "code" | "name" | "status" | "subtype" | "allowManualEntries" | "locked" | "sortOrder" | "description" | "category">
+> & { updateSubaccountNumbers?: boolean };
 
 export type CreateTransactionInput = Pick<
   Transaction,
@@ -266,6 +266,9 @@ export const createAccountInputSchema = z.object({
 
 export const updateAccountInputSchema = z.object({
   name: z.string().min(1).optional(),
+  // The account number. With updateSubaccountNumbers, the sub-accounts are numbered on from it.
+  code: z.string().trim().min(1).max(20).optional(),
+  updateSubaccountNumbers: z.boolean().optional(),
   // Only within a family that keeps the same normal balance (see account-service); a parent's sub-accounts follow it.
   category: accountCategorySchema.optional(),
   status: accountStatusSchema.optional(),
@@ -391,7 +394,10 @@ export const batchUpdateRegisterEntriesInputSchema = z.object({
         payee: z.string().optional(),
         memo: z.string().optional(),
         reconcileStatus: reconcileStatusSchema.optional(),
-        counterpartyAccountId: z.string().uuid().optional()
+        counterpartyAccountId: z.string().uuid().optional(),
+        /** An empty string clears it; leaving it out keeps what is there. */
+        className: z.string().max(200).optional(),
+        location: z.string().max(200).optional()
       })
     )
     .min(1)

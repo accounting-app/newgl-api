@@ -87,6 +87,29 @@ describe("register batch update", () => {
     expect(after.map((entry) => entry.runningBalance)).toEqual([100, 200, 300]);
   });
 
+  test("sets and clears class and location without touching the register account's line", async () => {
+    const { app, bank, entries } = await setup();
+    const read = async () =>
+      readJson<{ details?: Record<string, string>; postings: { accountId: string; details?: Record<string, string> }[] }>(
+        await app.request(`/api/transactions/${(entries[0] as Entry & { transactionId: string }).transactionId}`)
+      );
+
+    const set = await batchUpdate(app, [{ entryId: entries[0].id, date: entries[0].date, className: "Retail", location: "North" }]);
+    expect(set.status).toBe(200);
+    const tagged = await read();
+    expect(tagged.details?.location).toBe("North");
+    expect(tagged.postings.find((line) => line.accountId !== bank.id)?.details?.class).toBe("Retail");
+    expect(tagged.postings.find((line) => line.accountId === bank.id)?.details?.class).toBeUndefined();
+
+    // Leaving them out keeps them; an empty string clears them.
+    await batchUpdate(app, [{ entryId: entries[0].id, date: entries[0].date, memo: "kept" }]);
+    expect((await read()).details?.location).toBe("North");
+    await batchUpdate(app, [{ entryId: entries[0].id, date: entries[0].date, className: "", location: "" }]);
+    const cleared = await read();
+    expect(cleared.details?.location).toBeUndefined();
+    expect(cleared.postings.every((line) => line.details?.class === undefined)).toBe(true);
+  });
+
   test("can move entries to another offset account", async () => {
     const { app, other, entries, register } = await setup();
     const res = await batchUpdate(

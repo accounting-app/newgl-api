@@ -57,6 +57,41 @@ function subAccountsOf(accounts: Account[], account: Account): Account[] {
   return accounts.filter((other) => other.id !== account.id && other.name.startsWith(`${account.name}:`));
 }
 
+/**
+ * Gives an account a new number. With `withSubaccounts`, the accounts under it are numbered on from it in their
+ * present order (6000 -> 6001, 6002; "A" -> "A-1"), skipping numbers other accounts use; locked ones keep theirs.
+ */
+function renumberAccount(store: LedgerStore, account: Account, code: string, withSubaccounts: boolean): void {
+  const moving = withSubaccounts
+    ? subAccountsOf(store.accounts, account)
+        .filter((child) => !child.locked)
+        .sort((a, b) => (a.sortOrder ?? Infinity) - (b.sortOrder ?? Infinity) || a.code.localeCompare(b.code, "en", { numeric: true }))
+    : [];
+  const changing = new Set([account.id, ...moving.map((child) => child.id)]);
+  if (code !== account.code) {
+    const holder = store.accounts.find((other) => !changing.has(other.id) && other.code === code);
+    if (holder) throw new ConflictError(`Account number "${code}" is already used by "${holder.name}".`);
+  }
+  const taken = new Set(store.accounts.filter((other) => !changing.has(other.id)).map((other) => other.code));
+  taken.add(code);
+  const numeric = /^\d+$/.test(code) ? Number(code) : null;
+  let step = 0;
+  const next = () => {
+    let candidate: string;
+    do candidate = numeric === null ? `${code}-${++step}` : String(numeric + ++step).padStart(code.length, "0");
+    while (taken.has(candidate));
+    taken.add(candidate);
+    return candidate;
+  };
+  const at = nowIso();
+  for (const [target, number] of [[account, code] as const, ...moving.map((child) => [child, next()] as const)]) {
+    target.code = number;
+    target.updatedAt = at;
+    const chart = store.chartAccounts.find((item) => item.id === target.id);
+    if (chart) Object.assign(chart, { accountNumber: number, updatedAt: at });
+  }
+}
+
 function findOrCreateOpeningBalanceEquityAccount(store: LedgerStore, createdAt: string): Account {
   const existing = store.accounts.find(
     (account) => account.category === "EQUITY" && account.name === OPENING_BALANCE_EQUITY_NAME
@@ -173,7 +208,11 @@ export class AccountServiceImpl implements AccountService {
     return this.repository.mutate(async (store) => {
       const account = requireAccount(store.accounts, id);
       assertEditable(account, input);
-      const { category, ...rest } = input;
+      const { category, code, updateSubaccountNumbers, ...rest } = input;
+      const renumbered = code !== undefined && (code !== account.code || updateSubaccountNumbers === true);
+      if (renumbered && account.locked && input.locked !== false) {
+        throw new ConflictError(`"${account.name}" is locked. Unlock it before changing its number.`);
+      }
       const retyped = category !== undefined && category !== account.category;
       if (retyped) {
         if (account.locked && input.locked !== false) {
@@ -196,6 +235,8 @@ export class AccountServiceImpl implements AccountService {
           if (childChart) Object.assign(childChart, buildChartAccount(child, childChart.createdAt), { updatedAt: at });
         }
       }
+      // Numbered before a rename in the same call, which is what finds the sub-accounts by the current name.
+      if (renumbered) renumberAccount(store, account, code, updateSubaccountNumbers === true);
       Object.assign(account, rest, { updatedAt: nowIso() });
       const chart = store.chartAccounts.find((item) => item.id === id);
       if (chart) {

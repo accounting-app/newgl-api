@@ -10,7 +10,7 @@ import type { Recurrence, RecurrenceEnd } from "@/shared/utils/recurrence";
 const templateIdParam = zod.object({ templateId: zod.string().uuid() });
 const dateString = zod.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
-const kindSchema = zod.enum(["EXPENSE", "CHECK", "DEPOSIT", "SALES_RECEIPT", "JOURNAL_ENTRY", "BILL"]);
+const kindSchema = zod.enum(["EXPENSE", "CHECK", "DEPOSIT", "SALES_RECEIPT", "JOURNAL_ENTRY", "BILL", "CREDIT_MEMO", "VENDOR_CREDIT", "CREDIT_CARD_CREDIT"]);
 const modeSchema = zod.enum(["SCHEDULED", "REMINDER", "UNSCHEDULED"]);
 
 // What the ledger needs to post one occurrence: createTransaction's input
@@ -21,7 +21,7 @@ const payloadSchema = zod.object({
   payee: zod.string().optional(),
   accountLabel: zod.string().optional(),
   sourceAccountId: zod.string().optional(),
-  postings: zod.array(zod.object({ accountId: zod.string().min(1), type: zod.enum(["DEBIT", "CREDIT"]), amount: zod.number().positive() })).min(2),
+  postings: zod.array(zod.object({ accountId: zod.string().min(1), type: zod.enum(["DEBIT", "CREDIT"]), amount: zod.number().positive(), description: zod.string().optional(), details: zod.record(zod.string(), zod.string()).optional() })).min(2),
   /** Only for bills: who the bill is from and how long after its date it falls due. */
   bill: zod.object({ vendorId: zod.string().uuid(), billNumber: zod.string().optional(), dueDays: zod.number().int().min(0).max(365) }).optional()
 });

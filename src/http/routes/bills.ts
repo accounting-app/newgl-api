@@ -5,6 +5,7 @@ import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import type { AccountService, TransactionService } from "@/application/contracts";
 import { getSql } from "@/infra/postgres/client";
+import { requireApproved } from "@/http/routes/bill-approvals";
 import { applyPayment, applyPaymentInputSchema, hasPayments, openBalanceCents, paymentFieldsSchema, recordNewPayment, withPayments } from "@/http/document-payments";
 
 const billIdParam = zod.object({ billId: zod.string().uuid() });
@@ -16,8 +17,11 @@ const billSchema = zod.object({
   billDate: zod.string(),
   dueDate: zod.string(),
   amount: zod.number(),
+  taxAmount: zod.number().optional(),
   categoryAccountId: zod.string(),
   memo: zod.string().optional(),
+  className: zod.string().optional(),
+  location: zod.string().optional(),
   status: zod.enum(["DRAFT", "OPEN", "PAID"]),
   postedTransactionId: zod.string().optional(),
   paymentTransactionId: zod.string().optional(),
@@ -31,8 +35,12 @@ const createBillInputSchema = zod.object({
   billDate: zod.string().min(1),
   dueDate: zod.string().min(1),
   amount: zod.number().positive(),
+  /** Sales tax included in the amount. */
+  taxAmount: zod.number().min(0).optional(),
   categoryAccountId: zod.string().min(1),
-  memo: zod.string().trim().min(1).max(1000).optional()
+  memo: zod.string().trim().min(1).max(1000).optional(),
+  className: zod.string().trim().max(100).optional(),
+  location: zod.string().trim().max(100).optional()
 });
 
 const updateBillInputSchema = zod.object({
@@ -41,15 +49,22 @@ const updateBillInputSchema = zod.object({
   billDate: zod.string().min(1).optional(),
   dueDate: zod.string().min(1).optional(),
   amount: zod.number().positive().optional(),
+  taxAmount: zod.number().min(0).optional(),
   categoryAccountId: zod.string().min(1).optional(),
-  memo: zod.string().trim().min(1).max(1000).optional()
+  memo: zod.string().trim().min(1).max(1000).optional(),
+  className: zod.string().trim().max(100).optional(),
+  location: zod.string().trim().max(100).optional()
 });
 
 const payBillInputSchema = zod.object({
   paymentAccountId: zod.string().min(1),
   paymentDate: zod.string().min(1).optional(),
   /** Left out, the whole open balance is paid. */
-  amount: zod.number().positive().optional()
+  amount: zod.number().positive().optional(),
+  /** The check number. Left out, the payment carries the bill number. */
+  referenceNumber: zod.string().trim().max(40).optional(),
+  /** The check waits to be printed, and gets its number then. */
+  printLater: zod.boolean().optional()
 });
 
 type BillRow = {
@@ -59,8 +74,11 @@ type BillRow = {
   bill_date: Date;
   due_date: Date;
   amount: string;
+  tax_amount: string;
   category_account_id: string;
   memo: string | null;
+  class_name: string | null;
+  location: string | null;
   status: "DRAFT" | "OPEN" | "PAID";
   posted_transaction_id: string | null;
   payment_transaction_id: string | null;
@@ -75,8 +93,11 @@ function serialize(row: BillRow) {
     billDate: row.bill_date.toISOString().slice(0, 10),
     dueDate: row.due_date.toISOString().slice(0, 10),
     amount: Number(row.amount),
+    taxAmount: Number(row.tax_amount) || undefined,
     categoryAccountId: row.category_account_id,
     memo: row.memo ?? undefined,
+    className: row.class_name ?? undefined,
+    location: row.location ?? undefined,
     status: row.status,
     postedTransactionId: row.posted_transaction_id ?? undefined,
     paymentTransactionId: row.payment_transaction_id ?? undefined,
@@ -206,8 +227,8 @@ export function billRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.category_account_id,
-             b.memo, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
+      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.tax_amount, b.category_account_id,
+             b.memo, b.class_name, b.location, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
       from bills b
       join ledgers l on l.id = b.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -246,10 +267,11 @@ export function billRoutes(app: OpenAPIHono): void {
         transactionDate: input.billDate,
         dueDate: input.dueDate,
         memo: input.memo,
+        ...(input.location ? { details: { location: input.location } } : {}),
         payee: vendorName,
         referenceNumber: input.billNumber,
         postings: [
-          { accountId: input.categoryAccountId, type: "DEBIT", amount: input.amount },
+          { accountId: input.categoryAccountId, type: "DEBIT", amount: input.amount, ...(input.className ? { details: { class: input.className } } : {}) },
           { accountId: apAccountId, type: "CREDIT", amount: input.amount }
         ]
       });
@@ -260,12 +282,12 @@ export function billRoutes(app: OpenAPIHono): void {
     }
 
     const [inserted] = await sql`
-      insert into bills (ledger_id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id)
+      insert into bills (ledger_id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id, tax_amount, class_name, location)
       values (
         ${ledgerId}, ${input.vendorId}, ${input.billNumber ?? null}, ${input.billDate}, ${input.dueDate},
-        ${input.amount}, ${input.categoryAccountId}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId}
+        ${input.amount}, ${input.categoryAccountId}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId}, ${input.taxAmount ?? 0}, ${input.className || null}, ${input.location || null}
       )
-      returning id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status,
+      returning id, vendor_id, bill_number, bill_date, due_date, amount, tax_amount, category_account_id, memo, class_name, location, status,
                 posted_transaction_id, payment_transaction_id, created_at
     `;
 
@@ -280,8 +302,8 @@ export function billRoutes(app: OpenAPIHono): void {
     const { accountService, transactionService } = getServices(context);
 
     const existingRows = await sql`
-      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.category_account_id,
-             b.memo, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
+      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.tax_amount, b.category_account_id,
+             b.memo, b.class_name, b.location, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
       from bills b
       join ledgers l on l.id = b.ledger_id
       where l.tenant_id = ${tenantId} and b.id = ${billId}
@@ -301,8 +323,11 @@ export function billRoutes(app: OpenAPIHono): void {
       billDate: patch.billDate ?? current.bill_date.toISOString().slice(0, 10),
       dueDate: patch.dueDate ?? current.due_date.toISOString().slice(0, 10),
       amount: patch.amount ?? Number(current.amount),
+      taxAmount: patch.taxAmount ?? Number(current.tax_amount),
       categoryAccountId: patch.categoryAccountId ?? current.category_account_id,
-      memo: patch.memo !== undefined ? patch.memo : (current.memo ?? undefined)
+      memo: patch.memo !== undefined ? patch.memo : (current.memo ?? undefined),
+      className: patch.className !== undefined ? patch.className : (current.class_name ?? undefined),
+      location: patch.location !== undefined ? patch.location : (current.location ?? undefined)
     };
 
     // Only the fields that actually feed the posted transaction's numbers
@@ -310,7 +335,13 @@ export function billRoutes(app: OpenAPIHono): void {
     // existing transaction alone.
     const needsRepost =
       current.posted_transaction_id != null &&
-      (next.amount !== Number(current.amount) || next.categoryAccountId !== current.category_account_id || next.billDate !== current.bill_date.toISOString().slice(0, 10));
+      (next.amount !== Number(current.amount) || next.categoryAccountId !== current.category_account_id || next.billDate !== current.bill_date.toISOString().slice(0, 10) ||
+        (next.className || null) !== current.class_name ||
+        (next.location || null) !== current.location);
+
+    if (next.amount !== Number(current.amount) || next.categoryAccountId !== current.category_account_id || next.vendorId !== current.vendor_id) {
+      await sql`update bills set bill_approved_by = null, bill_approved_at = null, payment_approved_by = null, payment_approved_at = null where id = ${billId}`;
+    }
 
     let postedTransactionId = current.posted_transaction_id;
     if (needsRepost && current.posted_transaction_id) {
@@ -324,10 +355,11 @@ export function billRoutes(app: OpenAPIHono): void {
           transactionDate: next.billDate,
           dueDate: next.dueDate,
           memo: next.memo,
+          ...(next.location ? { details: { location: next.location } } : {}),
           payee: vendorName,
           referenceNumber: next.billNumber,
           postings: [
-            { accountId: next.categoryAccountId, type: "DEBIT", amount: next.amount },
+            { accountId: next.categoryAccountId, type: "DEBIT", amount: next.amount, ...(next.className ? { details: { class: next.className } } : {}) },
             { accountId: apId, type: "CREDIT", amount: next.amount }
           ]
         });
@@ -345,12 +377,15 @@ export function billRoutes(app: OpenAPIHono): void {
         bill_date = ${next.billDate},
         due_date = ${next.dueDate},
         amount = ${next.amount},
+        tax_amount = ${next.taxAmount},
         category_account_id = ${next.categoryAccountId},
         memo = ${next.memo ?? null},
+        class_name = ${next.className || null},
+        location = ${next.location || null},
         posted_transaction_id = ${postedTransactionId},
         updated_at = now()
       where id = ${billId}
-      returning id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status,
+      returning id, vendor_id, bill_number, bill_date, due_date, amount, tax_amount, category_account_id, memo, class_name, location, status,
                 posted_transaction_id, payment_transaction_id, created_at
     `;
 
@@ -360,13 +395,13 @@ export function billRoutes(app: OpenAPIHono): void {
   app.openapi(payBillRoute, async (context) => {
     const tenantId = getTenantId(context);
     const { billId } = context.req.valid("param");
-    const { paymentAccountId, paymentDate, amount } = context.req.valid("json");
+    const { paymentAccountId, paymentDate, amount, referenceNumber, printLater } = context.req.valid("json");
     const sql = getSql();
     const { accountService, transactionService } = getServices(context);
 
     const existingRows = await sql`
-      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.category_account_id,
-             b.memo, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
+      select b.id, b.vendor_id, b.bill_number, b.bill_date, b.due_date, b.amount, b.tax_amount, b.category_account_id,
+             b.memo, b.class_name, b.location, b.status, b.posted_transaction_id, b.payment_transaction_id, b.created_at
       from bills b
       join ledgers l on l.id = b.ledger_id
       where l.tenant_id = ${tenantId} and b.id = ${billId}
@@ -379,6 +414,8 @@ export function billRoutes(app: OpenAPIHono): void {
     if (current.status !== "OPEN") {
       return context.json({ error: `This bill is ${current.status.toLowerCase()}, not open` }, 409);
     }
+
+    await requireApproved(context, billId);
 
     const open = await openBalanceCents("bill", billId, current.amount);
     const paying = amount === undefined ? open / 100 : amount;
@@ -396,7 +433,8 @@ export function billRoutes(app: OpenAPIHono): void {
         transactionDate: paymentDate ?? new Date().toISOString().slice(0, 10),
         memo: current.memo ?? undefined,
         payee: vendorName,
-        referenceNumber: current.bill_number ?? undefined,
+        referenceNumber: printLater ? undefined : referenceNumber || (current.bill_number ?? undefined),
+        ...(printLater ? { details: { printLater: "1" } } : {}),
         postings: [
           { accountId: apAccountId, type: "DEBIT", amount: paying },
           { accountId: paymentAccountId, type: "CREDIT", amount: paying }
@@ -410,7 +448,7 @@ export function billRoutes(app: OpenAPIHono): void {
 
     await recordNewPayment(context, "bill", billId, paymentTransactionId, paying);
     const [updated] = await sql`
-      select id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status,
+      select id, vendor_id, bill_number, bill_date, due_date, amount, tax_amount, category_account_id, memo, class_name, location, status,
              posted_transaction_id, payment_transaction_id, created_at
       from bills where id = ${billId}
     `;
@@ -420,7 +458,11 @@ export function billRoutes(app: OpenAPIHono): void {
 
   app.openapi(applyBillPaymentRoute, async (context) => {
     const { billId } = context.req.valid("param");
-    await applyPayment(context, "bill", billId, context.req.valid("json"));
+    const input = context.req.valid("json");
+    // Money paid out needs the approvals; a vendor credit or an adjusting entry does not.
+    const source = await getServices(context).transactionService.getTransactionById(input.paymentTransactionId);
+    if (source.type === "BILL_PAYMENT") await requireApproved(context, billId);
+    await applyPayment(context, "bill", billId, input);
     const [updated] = await getSql()`
       select id, vendor_id, bill_number, bill_date, due_date, amount, category_account_id, memo, status, posted_transaction_id, payment_transaction_id, created_at
       from bills where id = ${billId}
