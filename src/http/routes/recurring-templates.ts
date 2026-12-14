@@ -21,7 +21,7 @@ const payloadSchema = zod.object({
   payee: zod.string().optional(),
   accountLabel: zod.string().optional(),
   sourceAccountId: zod.string().optional(),
-  postings: zod.array(zod.object({ accountId: zod.string().min(1), type: zod.enum(["DEBIT", "CREDIT"]), amount: zod.number().positive() })).min(2),
+  postings: zod.array(zod.object({ accountId: zod.string().min(1), type: zod.enum(["DEBIT", "CREDIT"]), amount: zod.number().positive(), description: zod.string().optional(), details: zod.record(zod.string(), zod.string()).optional() })).min(2),
   /** Only for bills: who the bill is from and how long after its date it falls due. */
   bill: zod.object({ vendorId: zod.string().uuid(), billNumber: zod.string().optional(), dueDays: zod.number().int().min(0).max(365) }).optional()
 });
