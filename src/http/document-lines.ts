@@ -9,7 +9,9 @@ export const documentLineSchema = zod.object({
   rate: zod.number().min(0).optional(),
   amount: zod.number().positive(),
   /** Whether the document's tax rate applies to this line. */
-  taxable: zod.boolean().optional()
+  taxable: zod.boolean().optional(),
+  /** QuickBooks' optional Service date column. */
+  serviceDate: zod.string().max(10).optional()
 });
 
 export type DocumentLine = zod.infer<typeof documentLineSchema>;
