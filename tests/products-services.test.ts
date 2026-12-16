@@ -84,6 +84,18 @@ describe("Product/service routes (catalog scoped to the active company)", () => 
     expect(list.map((p) => p.name)).toEqual(["Consulting hour"]);
   });
 
+  test("a SKU can be set on create, changed and cleared", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("sku");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = (await (await app.request("/api/products-services", { method: "POST", headers: json, body: JSON.stringify({ name: "Bolt", type: "PRODUCT", sku: "BLT-1" }) })).json()) as { id: string; sku?: string };
+    expect(created.sku).toBe("BLT-1");
+    const changed = (await (await app.request(`/api/products-services/${created.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ sku: "BLT-2" }) })).json()) as { sku?: string };
+    expect(changed.sku).toBe("BLT-2");
+    const cleared = (await (await app.request(`/api/products-services/${created.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ sku: null }) })).json()) as { sku?: string };
+    expect(cleared.sku).toBeUndefined();
+  });
+
   test("PATCH updates fields and can archive", async () => {
     if (!reachable) return;
     const { headers } = await bootstrapUser("patch");
