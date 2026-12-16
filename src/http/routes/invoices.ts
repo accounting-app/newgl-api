@@ -5,7 +5,7 @@ import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import type { AccountService, TransactionService } from "@/application/contracts";
 import { getSql } from "@/infra/postgres/client";
-import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Totals } from "@/http/document-lines";
+import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Adjustments, type Totals } from "@/http/document-lines";
 import { applyPayment, applyPaymentInputSchema, hasPayments, openBalanceCents, paymentFieldsSchema, recordNewPayment, withPayments } from "@/http/document-payments";
 
 const invoiceDetailsSchema = zod.object({
@@ -14,8 +14,17 @@ const invoiceDetailsSchema = zod.object({
   statementMemo: zod.string().max(1000),
   shipTo: zod.string().max(500),
   delivery: zod.enum(["NONE", "PRINT_LATER", "SEND_LATER"]),
-  template: zod.enum(["standard", "modern"])
+  template: zod.enum(["standard", "modern"]),
+  discount: zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) }),
+  shippingFee: zod.number().min(0).max(1_000_000_000),
+  /** A deposit to ask for up front: shown on the invoice, it does not change the total. */
+  deposit: zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) }),
+  lateFee: zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) })
 }).partial();
+
+type InvoiceDetailsValue = zod.infer<typeof invoiceDetailsSchema>;
+const adjustmentsOf = (details: InvoiceDetailsValue | undefined | null): Adjustments => ({ discount: details?.discount, shippingFee: details?.shippingFee });
+const parseDetails = (value: unknown): InvoiceDetailsValue | undefined => ((typeof value === "string" ? JSON.parse(value) : value) ?? undefined) as InvoiceDetailsValue | undefined;
 
 const invoiceIdParam = zod.object({ invoiceId: zod.string().uuid() });
 
@@ -157,6 +166,8 @@ async function resolveIncomeAccountId(accountService: AccountService, productSer
 }
 
 const SALES_TAX_NAME = "Sales Tax Payable";
+const DISCOUNTS_NAME = "Discounts given";
+const SHIPPING_INCOME_NAME = "Shipping Income";
 
 /**
  * The ledger entry for an invoice: Accounts Receivable for the total, one credit per income account
@@ -174,10 +185,16 @@ async function invoicePostings(accountService: AccountService, totals: Totals, p
     const taxAccountId = await findOrCreateAccountByCategory(accountService, "OTHER_CURRENT_LIABILITY", SALES_TAX_NAME, "2200");
     credits.set(taxAccountId, (credits.get(taxAccountId) ?? 0) + Math.round(totals.taxAmount * 100));
   }
-  return [
-    { accountId: arAccountId, type: "DEBIT" as const, amount: totals.amount },
-    ...[...credits].map(([accountId, amountCents]) => ({ accountId, type: "CREDIT" as const, amount: amountCents / 100 }))
-  ];
+  if (totals.shippingAmount) {
+    const shippingId = await findOrCreateAccountByCategory(accountService, "INCOME", SHIPPING_INCOME_NAME, "4100");
+    credits.set(shippingId, (credits.get(shippingId) ?? 0) + Math.round(totals.shippingAmount * 100));
+  }
+  const debits: { accountId: string; type: "DEBIT"; amount: number }[] = [{ accountId: arAccountId, type: "DEBIT", amount: totals.amount }];
+  if (totals.discountAmount) {
+    const discountId = await findOrCreateAccountByCategory(accountService, "INCOME", DISCOUNTS_NAME, "4900");
+    debits.push({ accountId: discountId, type: "DEBIT", amount: totals.discountAmount });
+  }
+  return [...debits, ...[...credits].map(([accountId, amountCents]) => ({ accountId, type: "CREDIT" as const, amount: amountCents / 100 }))];
 }
 
 async function missingProduct(ledgerId: string, ids: (string | undefined)[]): Promise<string | undefined> {
@@ -314,7 +331,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     const unknownProduct = await missingProduct(ledgerId, [input.productServiceId, ...(input.lines ?? []).map((line) => line.productServiceId)]);
     if (unknownProduct) return context.json({ error: `No product/service '${unknownProduct}' for this company` }, 404);
     const totals: Totals = input.lines
-      ? totalsFromLines(input.lines, input.taxRate ?? null)
+      ? totalsFromLines(input.lines, input.taxRate ?? null, adjustmentsOf(input.details))
       : { lines: null, taxRate: null, taxAmount: 0, amount: input.amount! };
     const productServiceId = input.productServiceId ?? input.lines?.find((line) => line.productServiceId)?.productServiceId;
 
@@ -392,7 +409,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     // Lines replace the total; a new total on its own turns the invoice back into a one-amount invoice.
     const nextLines = patch.lines ?? (patch.amount !== undefined ? undefined : currentLines.lines);
     const totals: Totals = nextLines
-      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null)
+      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null, adjustmentsOf(patch.details ?? parseDetails(current.details)))
       : { lines: null, taxRate: null, taxAmount: 0, amount: patch.amount ?? Number(current.amount) };
     if (patch.lines) {
       const [ledger] = await sql`select ledger_id from invoices where id = ${invoiceId}`;
@@ -415,6 +432,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
       (next.amount !== Number(current.amount) ||
         patch.lines !== undefined ||
         patch.taxRate !== undefined ||
+        patch.details !== undefined ||
         next.productServiceId !== (current.product_service_id ?? undefined) ||
         next.invoiceDate !== current.invoice_date.toISOString().slice(0, 10));
 
