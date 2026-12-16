@@ -93,6 +93,28 @@ describe("Estimate routes (metadata scoped to the active company)", () => {
     expect(list.map((e) => e.customerId)).toEqual([customerId]);
   });
 
+  test("the form's extras are kept, a discount and shipping change the total, and Closed is a status", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("details");
+    const customerId = await createCustomer(headers, "Details Co");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = await app.request("/api/estimates", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ customerId, estimateDate: "2026-12-16", lines: [{ description: "Design", amount: 200 }], details: { acceptedBy: "Pat", acceptedDate: "2026-12-20", paymentInstructions: "Pay by check", discount: { type: "PERCENT", value: 10 }, shippingFee: 5, deposit: { type: "PERCENT", value: 25 } } })
+    });
+    expect(created.status).toBe(200);
+    const estimate = (await created.json()) as { id: string; amount: number; details: Record<string, unknown> };
+    expect(estimate.amount).toBe(185);
+    expect(estimate.details).toMatchObject({ acceptedBy: "Pat", acceptedDate: "2026-12-20", deposit: { type: "PERCENT", value: 25 } });
+    const closed = await app.request(`/api/estimates/${estimate.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ status: "CLOSED" }) });
+    expect(closed.status).toBe(200);
+    const after = (await closed.json()) as { status: string; amount: number; details: Record<string, unknown> };
+    expect(after.status).toBe("CLOSED");
+    expect(after.amount).toBe(185);
+    expect(after.details.acceptedBy).toBe("Pat");
+  });
+
   test("create requires a customer that belongs to this company", async () => {
     if (!reachable) return;
     const { headers } = await bootstrapUser("bad-customer");
