@@ -17,6 +17,11 @@ const productSchema = zod.object({
   status: zod.enum(["ACTIVE", "ARCHIVED"]),
   taxable: zod.boolean(),
   sku: zod.string().optional(),
+  category: zod.string().optional(),
+  purchaseDescription: zod.string().optional(),
+  purchaseCost: zod.number().optional(),
+  expenseAccountId: zod.string().optional(),
+  preferredVendorId: zod.string().optional(),
   createdAt: zod.string()
 });
 
@@ -27,7 +32,12 @@ const productWritableFields = {
   salesPrice: zod.number().min(0).optional(),
   incomeAccountId: zod.string().trim().min(1).optional(),
   taxable: zod.boolean().optional(),
-  sku: zod.string().trim().max(100).optional()
+  sku: zod.string().trim().max(100).optional(),
+  category: zod.string().trim().max(200).optional(),
+  purchaseDescription: zod.string().trim().max(1000).optional(),
+  purchaseCost: zod.number().min(0).optional(),
+  expenseAccountId: zod.string().trim().min(1).optional(),
+  preferredVendorId: zod.string().trim().min(1).optional()
 };
 
 const createProductInputSchema = zod.object(productWritableFields);
@@ -41,6 +51,11 @@ const updateProductInputSchema = zod.object({
   incomeAccountId: productWritableFields.incomeAccountId,
   taxable: productWritableFields.taxable,
   sku: zod.string().trim().max(100).nullable().optional(),
+  category: zod.string().trim().max(200).nullable().optional(),
+  purchaseDescription: zod.string().trim().max(1000).nullable().optional(),
+  purchaseCost: zod.number().min(0).nullable().optional(),
+  expenseAccountId: zod.string().trim().min(1).nullable().optional(),
+  preferredVendorId: zod.string().trim().min(1).nullable().optional(),
   status: zod.enum(["ACTIVE", "ARCHIVED"]).optional()
 });
 
@@ -54,6 +69,11 @@ type ProductRow = {
   status: "ACTIVE" | "ARCHIVED";
   taxable: boolean;
   sku: string | null;
+  category: string | null;
+  purchase_description: string | null;
+  purchase_cost: string | null;
+  expense_account_id: string | null;
+  preferred_vendor_id: string | null;
   created_at: Date;
 };
 
@@ -68,6 +88,11 @@ function serialize(row: ProductRow) {
     status: row.status,
     taxable: Boolean(row.taxable),
     sku: row.sku || undefined,
+    category: row.category || undefined,
+    purchaseDescription: row.purchase_description || undefined,
+    purchaseCost: row.purchase_cost != null ? Number(row.purchase_cost) : undefined,
+    expenseAccountId: row.expense_account_id || undefined,
+    preferredVendorId: row.preferred_vendor_id || undefined,
     createdAt: row.created_at.toISOString()
   };
 }
@@ -125,7 +150,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku, p.created_at
+      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku, p.category, p.purchase_description, p.purchase_cost, p.expense_account_id, p.preferred_vendor_id, p.created_at
       from products_services p
       join ledgers l on l.id = p.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -159,9 +184,9 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     }
 
     const [inserted] = await sql`
-      insert into products_services (ledger_id, name, type, description, sales_price, income_account_id, taxable, sku)
-      values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${incomeAccountId}, ${input.taxable ?? false}, ${input.sku || null})
-      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, created_at
+      insert into products_services (ledger_id, name, type, description, sales_price, income_account_id, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id)
+      values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${incomeAccountId}, ${input.taxable ?? false}, ${input.sku || null}, ${input.category || null}, ${input.purchaseDescription || null}, ${input.purchaseCost ?? null}, ${input.expenseAccountId || null}, ${input.preferredVendorId || null})
+      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id, created_at
     `;
 
     return context.json(serialize(inserted as ProductRow), 200);
@@ -174,7 +199,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const existingRows = await sql`
-      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku
+      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku, p.category, p.purchase_description, p.purchase_cost, p.expense_account_id, p.preferred_vendor_id
       from products_services p
       join ledgers l on l.id = p.ledger_id
       where l.tenant_id = ${tenantId} and p.id = ${productId}
@@ -193,7 +218,12 @@ export function productServiceRoutes(app: OpenAPIHono): void {
       incomeAccountId: patch.incomeAccountId !== undefined ? patch.incomeAccountId : (current.income_account_id ?? undefined),
       status: patch.status ?? current.status,
       taxable: patch.taxable ?? Boolean(current.taxable),
-      sku: patch.sku !== undefined ? patch.sku : current.sku
+      sku: patch.sku !== undefined ? patch.sku : current.sku,
+      category: patch.category !== undefined ? patch.category : current.category,
+      purchaseDescription: patch.purchaseDescription !== undefined ? patch.purchaseDescription : current.purchase_description,
+      purchaseCost: patch.purchaseCost !== undefined ? patch.purchaseCost : current.purchase_cost != null ? Number(current.purchase_cost) : null,
+      expenseAccountId: patch.expenseAccountId !== undefined ? patch.expenseAccountId : current.expense_account_id,
+      preferredVendorId: patch.preferredVendorId !== undefined ? patch.preferredVendorId : current.preferred_vendor_id
     };
 
     const [updated] = await sql`
@@ -206,9 +236,14 @@ export function productServiceRoutes(app: OpenAPIHono): void {
         status = ${next.status},
         taxable = ${next.taxable},
         sku = ${next.sku || null},
+        category = ${next.category || null},
+        purchase_description = ${next.purchaseDescription || null},
+        purchase_cost = ${next.purchaseCost ?? null},
+        expense_account_id = ${next.expenseAccountId || null},
+        preferred_vendor_id = ${next.preferredVendorId || null},
         updated_at = now()
       where id = ${productId}
-      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, created_at
+      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id, created_at
     `;
 
     return context.json(serialize(updated as ProductRow), 200);

@@ -96,6 +96,18 @@ describe("Product/service routes (catalog scoped to the active company)", () => 
     expect(cleared.sku).toBeUndefined();
   });
 
+  test("category and the purchasing details are kept, changed and cleared", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("purchasing");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = (await (await app.request("/api/products-services", { method: "POST", headers: json, body: JSON.stringify({ name: "Paper", type: "PRODUCT", category: "Packaging", purchaseDescription: "Bulk paper", purchaseCost: 20, expenseAccountId: "exp-1", preferredVendorId: "ven-1" }) })).json()) as Record<string, unknown> & { id: string };
+    expect(created).toMatchObject({ category: "Packaging", purchaseDescription: "Bulk paper", purchaseCost: 20, expenseAccountId: "exp-1", preferredVendorId: "ven-1" });
+    const changed = (await (await app.request(`/api/products-services/${created.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ purchaseCost: 25, category: null }) })).json()) as Record<string, unknown>;
+    expect(changed.purchaseCost).toBe(25);
+    expect(changed.category).toBeUndefined();
+    expect(changed.expenseAccountId).toBe("exp-1");
+  });
+
   test("PATCH updates fields and can archive", async () => {
     if (!reachable) return;
     const { headers } = await bootstrapUser("patch");
