@@ -47,6 +47,16 @@ describe("Product inventory, sub-items and audit log", () => {
     const after = ((await (await send("GET", "/api/products-services")).json()) as Item[]).find((i) => i.id === created.id)!;
     expect(after.quantityOnHand).toBe(6);
 
+    // A voided invoice puts the stock back and can't be edited or voided twice.
+    const invoiceBody = (await invoice.json()) as { id: string };
+    const voided = await send("POST", `/api/invoices/${invoiceBody.id}/void`);
+    expect(voided.status).toBe(200);
+    expect(((await voided.json()) as { status: string }).status).toBe("VOID");
+    expect((await send("POST", `/api/invoices/${invoiceBody.id}/void`)).status).toBe(409);
+    expect((await send("PATCH", `/api/invoices/${invoiceBody.id}`, { memo: "x" })).status).toBe(409);
+    const back = ((await (await send("GET", "/api/products-services")).json()) as Item[]).find((i) => i.id === created.id)!;
+    expect(back.quantityOnHand).toBe(10);
+
     const counted = (await (await send("POST", `/api/products-services/${created.id}/adjust-quantity`, { quantityOnHand: 20 })).json()) as Item;
     expect(counted.quantityOnHand).toBe(20);
 

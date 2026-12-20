@@ -147,7 +147,7 @@ function serialize(row: ProductRow) {
 // What invoices have sold of an item: the quantity on its lines (a line with no quantity counts as one).
 const SOLD_QUANTITY = `(select coalesce(sum(coalesce((line->>'qty')::numeric, 1)), 0)
   from invoices inv, jsonb_array_elements(coalesce(inv.lines, '[]'::jsonb)) line
-  where inv.ledger_id = p.ledger_id and line->>'productServiceId' = p.id::text)`;
+  where inv.ledger_id = p.ledger_id and inv.status <> 'VOID' and line->>'productServiceId' = p.id::text)`;
 const COLUMNS = `p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku, p.category, p.purchase_description, p.purchase_cost, p.expense_account_id, p.preferred_vendor_id,
   p.opening_quantity, p.reorder_point, p.inventory_asset_account_id, p.stock_as_of, p.parent_id, p.class_name, p.location_name, p.created_at, p.updated_at, ${SOLD_QUANTITY} as sold_quantity`;
 

@@ -37,7 +37,7 @@ const invoiceSchema = zod.object({
   amount: zod.number(),
   productServiceId: zod.string().uuid().optional(),
   memo: zod.string().optional(),
-  status: zod.enum(["DRAFT", "OPEN", "PAID"]),
+  status: zod.enum(["DRAFT", "OPEN", "PAID", "VOID"]),
   postedTransactionId: zod.string().optional(),
   paymentTransactionId: zod.string().optional(),
   createdAt: zod.string(),
@@ -87,7 +87,7 @@ type InvoiceRow = {
   due_date: Date;
   amount: string;
   memo: string | null;
-  status: "DRAFT" | "OPEN" | "PAID";
+  status: "DRAFT" | "OPEN" | "PAID" | "VOID";
   posted_transaction_id: string | null;
   payment_transaction_id: string | null;
   created_at: Date;
@@ -271,6 +271,17 @@ const applyInvoicePaymentRoute = createRoute({
   }
 });
 
+const voidInvoiceRoute = createRoute({
+  method: "post",
+  path: "/api/invoices/{invoiceId}/void",
+  request: { params: invoiceIdParam },
+  responses: {
+    200: { content: { "application/json": { schema: invoiceSchema } }, description: "The voided invoice (kept on file; its ledger entry is voided)" },
+    404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such invoice for this company" },
+    409: { content: { "application/json": { schema: errorResponseSchema } }, description: "The invoice has payments, or is already void" }
+  }
+});
+
 const deleteInvoiceRoute = createRoute({
   method: "delete",
   path: "/api/invoices/{invoiceId}",
@@ -401,6 +412,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
       return context.json({ error: `No invoice '${invoiceId}' for this company` }, 404);
     }
     const current = existingRows[0] as InvoiceRow;
+    if (current.status === "VOID") return context.json({ error: "A voided invoice can't be edited" }, 409);
     if (current.status === "PAID" || (await hasPayments("invoice", invoiceId))) {
       return context.json({ error: "This invoice has payments and can no longer be edited" }, 409);
     }
@@ -553,6 +565,29 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     return context.json((await withPayments("invoice", [serialize(updated as InvoiceRow)]))[0]!, 200);
   });
 
+  app.openapi(voidInvoiceRoute, async (context) => {
+    const tenantId = getTenantId(context);
+    const { invoiceId } = context.req.valid("param");
+    const sql = getSql();
+    const { transactionService } = getServices(context);
+    const rows = await sql`
+      select i.id, i.status, i.posted_transaction_id
+      from invoices i join ledgers l on l.id = i.ledger_id
+      where l.tenant_id = ${tenantId} and i.id = ${invoiceId} limit 1
+    `;
+    if (rows.length === 0) return context.json({ error: `No invoice '${invoiceId}' for this company` }, 404);
+    const current = rows[0] as { id: string; status: string; posted_transaction_id: string | null };
+    if (current.status === "VOID") return context.json({ error: "This invoice is already void" }, 409);
+    if (current.status === "PAID" || (await hasPayments("invoice", invoiceId))) return context.json({ error: "This invoice has payments -- delete them before voiding it" }, 409);
+    if (current.posted_transaction_id) await transactionService.voidTransaction(current.posted_transaction_id);
+    const updated = await sql`
+      update invoices set status = 'VOID' where id = ${invoiceId}
+      returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
+                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount, details
+    `;
+    return context.json((await withPayments("invoice", [serialize(updated[0] as InvoiceRow)]))[0]!, 200);
+  });
+
   app.openapi(deleteInvoiceRoute, async (context) => {
     const tenantId = getTenantId(context);
     const { invoiceId } = context.req.valid("param");
@@ -569,7 +604,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     if (existingRows.length === 0) {
       return context.json({ error: `No invoice '${invoiceId}' for this company` }, 404);
     }
-    const current = existingRows[0] as { id: string; status: "DRAFT" | "OPEN" | "PAID"; posted_transaction_id: string | null };
+    const current = existingRows[0] as { id: string; status: "DRAFT" | "OPEN" | "PAID" | "VOID"; posted_transaction_id: string | null };
     if (current.status === "PAID" || (await hasPayments("invoice", invoiceId))) {
       return context.json({ error: "This invoice has payments -- delete them before deleting it" }, 409);
     }
