@@ -5,8 +5,26 @@ import { getLedgerName, getServices, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import type { AccountService, TransactionService } from "@/application/contracts";
 import { getSql } from "@/infra/postgres/client";
-import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Totals } from "@/http/document-lines";
+import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Adjustments, type Totals } from "@/http/document-lines";
 import { applyPayment, applyPaymentInputSchema, hasPayments, openBalanceCents, paymentFieldsSchema, recordNewPayment, withPayments } from "@/http/document-payments";
+
+const invoiceDetailsSchema = zod.object({
+  terms: zod.string().max(50),
+  paymentInstructions: zod.string().max(2000),
+  statementMemo: zod.string().max(1000),
+  shipTo: zod.string().max(500),
+  delivery: zod.enum(["NONE", "PRINT_LATER", "SEND_LATER"]),
+  template: zod.enum(["standard", "modern"]),
+  discount: zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) }),
+  shippingFee: zod.number().min(0).max(1_000_000_000),
+  /** A deposit to ask for up front: shown on the invoice, it does not change the total. */
+  deposit: zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) }),
+  lateFee: zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) })
+}).partial();
+
+type InvoiceDetailsValue = zod.infer<typeof invoiceDetailsSchema>;
+const adjustmentsOf = (details: InvoiceDetailsValue | undefined | null): Adjustments => ({ discount: details?.discount, shippingFee: details?.shippingFee });
+const parseDetails = (value: unknown): InvoiceDetailsValue | undefined => ((typeof value === "string" ? JSON.parse(value) : value) ?? undefined) as InvoiceDetailsValue | undefined;
 
 const invoiceIdParam = zod.object({ invoiceId: zod.string().uuid() });
 
@@ -19,10 +37,11 @@ const invoiceSchema = zod.object({
   amount: zod.number(),
   productServiceId: zod.string().uuid().optional(),
   memo: zod.string().optional(),
-  status: zod.enum(["DRAFT", "OPEN", "PAID"]),
+  status: zod.enum(["DRAFT", "OPEN", "PAID", "VOID"]),
   postedTransactionId: zod.string().optional(),
   paymentTransactionId: zod.string().optional(),
   createdAt: zod.string(),
+  details: invoiceDetailsSchema.optional(),
   ...lineOutputFields,
   ...paymentFieldsSchema
 });
@@ -36,6 +55,7 @@ const createInvoiceInputSchema = zod.object({
   amount: zod.number().positive().optional(),
   productServiceId: zod.string().uuid().optional(),
   memo: zod.string().trim().min(1).max(1000).optional(),
+  details: invoiceDetailsSchema.optional(),
   ...lineInputFields
 }).refine((input) => input.lines !== undefined || input.amount !== undefined, { message: "Give an amount or at least one line" });
 
@@ -47,6 +67,7 @@ const updateInvoiceInputSchema = zod.object({
   amount: zod.number().positive().optional(),
   productServiceId: zod.string().uuid().optional(),
   memo: zod.string().trim().min(1).max(1000).optional(),
+  details: invoiceDetailsSchema.optional(),
   ...lineInputFields
 });
 
@@ -66,13 +87,14 @@ type InvoiceRow = {
   due_date: Date;
   amount: string;
   memo: string | null;
-  status: "DRAFT" | "OPEN" | "PAID";
+  status: "DRAFT" | "OPEN" | "PAID" | "VOID";
   posted_transaction_id: string | null;
   payment_transaction_id: string | null;
   created_at: Date;
   lines: unknown;
   tax_rate: string | null;
   tax_amount: string | null;
+  details: unknown;
 };
 
 function serialize(row: InvoiceRow) {
@@ -89,6 +111,7 @@ function serialize(row: InvoiceRow) {
     postedTransactionId: row.posted_transaction_id ?? undefined,
     paymentTransactionId: row.payment_transaction_id ?? undefined,
     createdAt: row.created_at.toISOString(),
+    details: (typeof row.details === "string" ? JSON.parse(row.details) : row.details) ?? undefined,
     ...lineColumns(row)
   };
 }
@@ -143,6 +166,8 @@ async function resolveIncomeAccountId(accountService: AccountService, productSer
 }
 
 const SALES_TAX_NAME = "Sales Tax Payable";
+const DISCOUNTS_NAME = "Discounts given";
+const SHIPPING_INCOME_NAME = "Shipping Income";
 
 /**
  * The ledger entry for an invoice: Accounts Receivable for the total, one credit per income account
@@ -160,10 +185,16 @@ async function invoicePostings(accountService: AccountService, totals: Totals, p
     const taxAccountId = await findOrCreateAccountByCategory(accountService, "OTHER_CURRENT_LIABILITY", SALES_TAX_NAME, "2200");
     credits.set(taxAccountId, (credits.get(taxAccountId) ?? 0) + Math.round(totals.taxAmount * 100));
   }
-  return [
-    { accountId: arAccountId, type: "DEBIT" as const, amount: totals.amount },
-    ...[...credits].map(([accountId, amountCents]) => ({ accountId, type: "CREDIT" as const, amount: amountCents / 100 }))
-  ];
+  if (totals.shippingAmount) {
+    const shippingId = await findOrCreateAccountByCategory(accountService, "INCOME", SHIPPING_INCOME_NAME, "4100");
+    credits.set(shippingId, (credits.get(shippingId) ?? 0) + Math.round(totals.shippingAmount * 100));
+  }
+  const debits: { accountId: string; type: "DEBIT"; amount: number }[] = [{ accountId: arAccountId, type: "DEBIT", amount: totals.amount }];
+  if (totals.discountAmount) {
+    const discountId = await findOrCreateAccountByCategory(accountService, "INCOME", DISCOUNTS_NAME, "4900");
+    debits.push({ accountId: discountId, type: "DEBIT", amount: totals.discountAmount });
+  }
+  return [...debits, ...[...credits].map(([accountId, amountCents]) => ({ accountId, type: "CREDIT" as const, amount: amountCents / 100 }))];
 }
 
 async function missingProduct(ledgerId: string, ids: (string | undefined)[]): Promise<string | undefined> {
@@ -240,6 +271,17 @@ const applyInvoicePaymentRoute = createRoute({
   }
 });
 
+const voidInvoiceRoute = createRoute({
+  method: "post",
+  path: "/api/invoices/{invoiceId}/void",
+  request: { params: invoiceIdParam },
+  responses: {
+    200: { content: { "application/json": { schema: invoiceSchema } }, description: "The voided invoice (kept on file; its ledger entry is voided)" },
+    404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such invoice for this company" },
+    409: { content: { "application/json": { schema: errorResponseSchema } }, description: "The invoice has payments, or is already void" }
+  }
+});
+
 const deleteInvoiceRoute = createRoute({
   method: "delete",
   path: "/api/invoices/{invoiceId}",
@@ -266,7 +308,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     const rows = await sql`
       select i.id, i.customer_id, i.product_service_id, i.invoice_number, i.invoice_date, i.due_date,
-             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount
+             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount, i.details
       from invoices i
       join ledgers l on l.id = i.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -300,7 +342,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     const unknownProduct = await missingProduct(ledgerId, [input.productServiceId, ...(input.lines ?? []).map((line) => line.productServiceId)]);
     if (unknownProduct) return context.json({ error: `No product/service '${unknownProduct}' for this company` }, 404);
     const totals: Totals = input.lines
-      ? totalsFromLines(input.lines, input.taxRate ?? null)
+      ? totalsFromLines(input.lines, input.taxRate ?? null, adjustmentsOf(input.details))
       : { lines: null, taxRate: null, taxAmount: 0, amount: input.amount! };
     const productServiceId = input.productServiceId ?? input.lines?.find((line) => line.productServiceId)?.productServiceId;
 
@@ -338,14 +380,14 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     }
 
     const [inserted] = await sql`
-      insert into invoices (ledger_id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, lines, tax_rate, tax_amount)
+      insert into invoices (ledger_id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, lines, tax_rate, tax_amount, details)
       values (
         ${ledgerId}, ${input.customerId}, ${productServiceId ?? null}, ${invoiceNumber},
         ${input.invoiceDate}, ${input.dueDate}, ${totals.amount}, ${input.memo ?? null}, 'OPEN', ${postedTransactionId},
-        ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb, ${totals.taxRate}, ${totals.taxAmount}
+        ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb, ${totals.taxRate}, ${totals.taxAmount}, ${input.details ? JSON.stringify(input.details) : null}::text::jsonb
       )
       returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
-                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
+                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount, details
     `;
 
     return context.json((await withPayments("invoice", [serialize(inserted as InvoiceRow)]))[0]!, 200);
@@ -360,7 +402,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     const existingRows = await sql`
       select i.id, i.customer_id, i.product_service_id, i.invoice_number, i.invoice_date, i.due_date,
-             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount
+             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount, i.details
       from invoices i
       join ledgers l on l.id = i.ledger_id
       where l.tenant_id = ${tenantId} and i.id = ${invoiceId}
@@ -370,6 +412,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
       return context.json({ error: `No invoice '${invoiceId}' for this company` }, 404);
     }
     const current = existingRows[0] as InvoiceRow;
+    if (current.status === "VOID") return context.json({ error: "A voided invoice can't be edited" }, 409);
     if (current.status === "PAID" || (await hasPayments("invoice", invoiceId))) {
       return context.json({ error: "This invoice has payments and can no longer be edited" }, 409);
     }
@@ -378,7 +421,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     // Lines replace the total; a new total on its own turns the invoice back into a one-amount invoice.
     const nextLines = patch.lines ?? (patch.amount !== undefined ? undefined : currentLines.lines);
     const totals: Totals = nextLines
-      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null)
+      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null, adjustmentsOf(patch.details ?? parseDetails(current.details)))
       : { lines: null, taxRate: null, taxAmount: 0, amount: patch.amount ?? Number(current.amount) };
     if (patch.lines) {
       const [ledger] = await sql`select ledger_id from invoices where id = ${invoiceId}`;
@@ -401,6 +444,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
       (next.amount !== Number(current.amount) ||
         patch.lines !== undefined ||
         patch.taxRate !== undefined ||
+        patch.details !== undefined ||
         next.productServiceId !== (current.product_service_id ?? undefined) ||
         next.invoiceDate !== current.invoice_date.toISOString().slice(0, 10));
 
@@ -438,12 +482,13 @@ export function invoiceRoutes(app: OpenAPIHono): void {
         lines = ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb,
         tax_rate = ${totals.taxRate},
         tax_amount = ${totals.taxAmount},
+        details = ${patch.details !== undefined ? JSON.stringify(patch.details) : current.details == null ? null : JSON.stringify(typeof current.details === "string" ? JSON.parse(current.details) : current.details)}::text::jsonb,
         memo = ${next.memo ?? null},
         posted_transaction_id = ${postedTransactionId},
         updated_at = now()
       where id = ${invoiceId}
       returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
-                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
+                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount, details
     `;
 
     return context.json((await withPayments("invoice", [serialize(updated as InvoiceRow)]))[0]!, 200);
@@ -458,7 +503,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
 
     const existingRows = await sql`
       select i.id, i.customer_id, i.product_service_id, i.invoice_number, i.invoice_date, i.due_date,
-             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount
+             i.amount, i.memo, i.status, i.posted_transaction_id, i.payment_transaction_id, i.created_at, i.lines, i.tax_rate, i.tax_amount, i.details
       from invoices i
       join ledgers l on l.id = i.ledger_id
       where l.tenant_id = ${tenantId} and i.id = ${invoiceId}
@@ -503,7 +548,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     await recordNewPayment(context, "invoice", invoiceId, paymentTransactionId, paying);
     const [updated] = await sql`
       select id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
-             posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
+             posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount, details
       from invoices where id = ${invoiceId}
     `;
 
@@ -514,10 +559,33 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     const { invoiceId } = context.req.valid("param");
     await applyPayment(context, "invoice", invoiceId, context.req.valid("json"));
     const [updated] = await getSql()`
-      select id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount
+      select id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status, posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount, details
       from invoices where id = ${invoiceId}
     `;
     return context.json((await withPayments("invoice", [serialize(updated as InvoiceRow)]))[0]!, 200);
+  });
+
+  app.openapi(voidInvoiceRoute, async (context) => {
+    const tenantId = getTenantId(context);
+    const { invoiceId } = context.req.valid("param");
+    const sql = getSql();
+    const { transactionService } = getServices(context);
+    const rows = await sql`
+      select i.id, i.status, i.posted_transaction_id
+      from invoices i join ledgers l on l.id = i.ledger_id
+      where l.tenant_id = ${tenantId} and i.id = ${invoiceId} limit 1
+    `;
+    if (rows.length === 0) return context.json({ error: `No invoice '${invoiceId}' for this company` }, 404);
+    const current = rows[0] as { id: string; status: string; posted_transaction_id: string | null };
+    if (current.status === "VOID") return context.json({ error: "This invoice is already void" }, 409);
+    if (current.status === "PAID" || (await hasPayments("invoice", invoiceId))) return context.json({ error: "This invoice has payments -- delete them before voiding it" }, 409);
+    if (current.posted_transaction_id) await transactionService.voidTransaction(current.posted_transaction_id);
+    const updated = await sql`
+      update invoices set status = 'VOID' where id = ${invoiceId}
+      returning id, customer_id, product_service_id, invoice_number, invoice_date, due_date, amount, memo, status,
+                posted_transaction_id, payment_transaction_id, created_at, lines, tax_rate, tax_amount, details
+    `;
+    return context.json((await withPayments("invoice", [serialize(updated[0] as InvoiceRow)]))[0]!, 200);
   });
 
   app.openapi(deleteInvoiceRoute, async (context) => {
@@ -536,7 +604,7 @@ export function invoiceRoutes(app: OpenAPIHono): void {
     if (existingRows.length === 0) {
       return context.json({ error: `No invoice '${invoiceId}' for this company` }, 404);
     }
-    const current = existingRows[0] as { id: string; status: "DRAFT" | "OPEN" | "PAID"; posted_transaction_id: string | null };
+    const current = existingRows[0] as { id: string; status: "DRAFT" | "OPEN" | "PAID" | "VOID"; posted_transaction_id: string | null };
     if (current.status === "PAID" || (await hasPayments("invoice", invoiceId))) {
       return context.json({ error: "This invoice has payments -- delete them before deleting it" }, 409);
     }

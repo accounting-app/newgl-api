@@ -9,7 +9,9 @@ export const documentLineSchema = zod.object({
   rate: zod.number().min(0).optional(),
   amount: zod.number().positive(),
   /** Whether the document's tax rate applies to this line. */
-  taxable: zod.boolean().optional()
+  taxable: zod.boolean().optional(),
+  /** QuickBooks' optional Service date column. */
+  serviceDate: zod.string().max(10).optional()
 });
 
 export type DocumentLine = zod.infer<typeof documentLineSchema>;
@@ -27,16 +29,26 @@ export const lineOutputFields = {
   taxAmount: zod.number()
 };
 
-export type Totals = { lines: DocumentLine[] | null; taxRate: number | null; taxAmount: number; amount: number };
+export type Totals = { lines: DocumentLine[] | null; taxRate: number | null; taxAmount: number; amount: number; discountAmount?: number; shippingAmount?: number };
+
+/** A discount (percent of the subtotal, or a fixed amount) and a shipping fee, as an invoice can carry them. */
+export type Adjustments = { discount?: { type: "PERCENT" | "AMOUNT"; value: number }; shippingFee?: number };
 
 const cents = (value: number) => Math.round(value * 100);
 
-/** Tax is charged on the taxable lines; the total is every line plus the tax. */
-export function totalsFromLines(lines: DocumentLine[], taxRate: number | null): Totals {
+/**
+ * Tax is charged on the taxable lines (less their share of any discount); the total is every line,
+ * less the discount, plus shipping and the tax.
+ */
+export function totalsFromLines(lines: DocumentLine[], taxRate: number | null, adjustments: Adjustments = {}): Totals {
   const subtotal = lines.reduce((sum, line) => sum + cents(line.amount), 0);
   const taxable = lines.reduce((sum, line) => sum + (line.taxable ? cents(line.amount) : 0), 0);
-  const tax = taxRate ? Math.round((taxable * taxRate) / 100) : 0;
-  return { lines, taxRate: taxRate || null, taxAmount: tax / 100, amount: (subtotal + tax) / 100 };
+  const wanted = adjustments.discount ? (adjustments.discount.type === "PERCENT" ? Math.round((subtotal * adjustments.discount.value) / 100) : cents(adjustments.discount.value)) : 0;
+  const discount = Math.min(subtotal, Math.max(0, wanted));
+  const taxableAfter = subtotal > 0 ? Math.round((taxable * (subtotal - discount)) / subtotal) : 0;
+  const shipping = Math.max(0, cents(adjustments.shippingFee ?? 0));
+  const tax = taxRate ? Math.round((taxableAfter * taxRate) / 100) : 0;
+  return { lines, taxRate: taxRate || null, taxAmount: tax / 100, amount: (subtotal - discount + shipping + tax) / 100, discountAmount: discount / 100, shippingAmount: shipping / 100 };
 }
 
 /** Reads the three database columns back into response fields. */

@@ -73,6 +73,53 @@ describe("Invoice routes (metadata + real ledger postings, scoped to the active 
     }
   });
 
+  test("a discount and a shipping fee change the total and the ledger entry, and balance", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("inv-adjust");
+    const customerId = await createCustomer(headers, "Adjust Customer");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = await app.request("/api/invoices", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ customerId, invoiceDate: "2026-12-15", dueDate: "2027-01-14", taxRate: 10, lines: [{ description: "Work", amount: 100, taxable: true }], details: { discount: { type: "PERCENT", value: 10 }, shippingFee: 5, deposit: { type: "PERCENT", value: 50 } } })
+    });
+    expect(created.status).toBe(200);
+    const invoice = (await created.json()) as { id: string; amount: number; taxAmount: number; postedTransactionId: string; details: { deposit?: unknown } };
+    // 100 - 10 discount + 5 shipping + tax of 10% on the discounted 90
+    expect(invoice.taxAmount).toBe(9);
+    expect(invoice.amount).toBe(104);
+    expect(invoice.details.deposit).toEqual({ type: "PERCENT", value: 50 });
+    const txn = await app.request(`/api/transactions/${invoice.postedTransactionId}`, { headers });
+    const posted = (await txn.json()) as { postings: { type: string; amount: number }[] };
+    const sum = (type: string) => posted.postings.filter((p) => p.type === type).reduce((t, p) => t + Math.round(p.amount * 100), 0);
+    expect(sum("DEBIT")).toBe(sum("CREDIT"));
+    expect(sum("DEBIT")).toBe(11400);
+
+    const changed = await app.request(`/api/invoices/${invoice.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ details: { discount: { type: "AMOUNT", value: 20 } } }) });
+    expect(changed.status).toBe(200);
+    expect(((await changed.json()) as { amount: number }).amount).toBe(88);
+  });
+
+  test("the form's extras (terms, payment instructions, statement memo, line service date) are kept and can be changed", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("inv-details");
+    const customerId = await createCustomer(headers, "Details Customer");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = await app.request("/api/invoices", {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ customerId, invoiceDate: "2026-12-15", dueDate: "2027-01-14", lines: [{ description: "Work", amount: 50, serviceDate: "2026-12-10" }], details: { terms: "NET_30", paymentInstructions: "Pay by check", statementMemo: "Hidden note", delivery: "SEND_LATER" } })
+    });
+    expect(created.status).toBe(200);
+    const invoice = (await created.json()) as { id: string; details: Record<string, string>; lines: { serviceDate?: string }[] };
+    expect(invoice.details).toMatchObject({ terms: "NET_30", paymentInstructions: "Pay by check", statementMemo: "Hidden note", delivery: "SEND_LATER" });
+    expect(invoice.lines[0].serviceDate).toBe("2026-12-10");
+    const patched = await app.request(`/api/invoices/${invoice.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ details: { terms: "NET_60" } }) });
+    expect(((await patched.json()) as { details: Record<string, string> }).details).toEqual({ terms: "NET_60" });
+    const untouched = await app.request(`/api/invoices/${invoice.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ memo: "Thanks" }) });
+    expect(((await untouched.json()) as { details: Record<string, string> }).details).toEqual({ terms: "NET_60" });
+  });
+
   test("list is empty for a fresh company", async () => {
     if (!reachable) return;
     const { headers } = await bootstrapUser("empty");

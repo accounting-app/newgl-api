@@ -34,10 +34,11 @@ describe("Payment routes (fake Stripe)", () => {
   let sessions = 0;
   let accounts = 0;
   let lastAccount = "";
+  let lastProfile: unknown;
 
   const fake: StripeClient = {
     configured: true,
-    async createConnectedAccount() { accounts += 1; lastAccount = `acct_test_${accounts}`; return { id: lastAccount, chargesEnabled: false, payoutsEnabled: false, detailsSubmitted: false }; },
+    async createConnectedAccount(input) { lastProfile = input.profile; accounts += 1; lastAccount = `acct_test_${accounts}`; return { id: lastAccount, chargesEnabled: false, payoutsEnabled: false, detailsSubmitted: false }; },
     async getConnectedAccount(id) { return { id, chargesEnabled: charges, payoutsEnabled: charges, detailsSubmitted: charges }; },
     async createOnboardingLink() { return "https://connect.stripe.test/onboard"; },
     async createCheckoutSession() { sessions += 1; return { id: `cs_test_${sessions}`, url: `https://checkout.stripe.test/pay/cs_test_${sessions}` }; },
@@ -76,6 +77,18 @@ describe("Payment routes (fake Stripe)", () => {
     if (!reachable) return;
     for (const tenantId of createdTenantIds) await getSql()`delete from tenants where id = ${tenantId}`.catch(() => {});
     for (const userId of createdUserIds) await deleteUser(userId);
+  });
+
+  test("the setup form's answers reach Stripe when the account is created, and bad answers are refused", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("pay-setup");
+    const post = (profile: unknown) => app.request("/api/payments/connect", { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ profile }) });
+    const bad = await post({ legalName: "Ana Lopez", businessType: "sole_proprietorship", owner: { firstName: "Ana", lastName: "Lopez", ssnLast4: "12" } });
+    expect(bad.status).toBe(400);
+    expect(accounts).toBe(0);
+    const good = await post({ legalName: "Ana Lopez", businessType: "sole_proprietorship", email: "ana@example.test", owner: { firstName: "Ana", lastName: "Lopez", dob: "01/02/1990", ssnLast4: "1234" } });
+    expect(good.status).toBe(200);
+    expect(lastProfile).toMatchObject({ legalName: "Ana Lopez", owner: { ssnLast4: "1234" } });
   });
 
   test("connect, status, then a payment link only once charges are enabled; a paid event settles the invoice once", async () => {

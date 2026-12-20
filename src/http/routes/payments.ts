@@ -15,6 +15,28 @@ import { getStripeClient, getWebhookSecret, verifyStripeSignature } from "@/infr
 const NOT_CONFIGURED = "Online payments aren't set up on this server yet";
 const UNDEPOSITED_NAME = "Undeposited Funds";
 
+const addressSchema = zod.object({ line1: zod.string().min(1).max(200), city: zod.string().min(1).max(100), state: zod.string().length(2), postalCode: zod.string().regex(/^\d{5}(-\d{4})?$/) });
+const setupProfile = zod.object({
+  legalName: zod.string().trim().min(1).max(200),
+  dba: zod.string().max(200).optional(),
+  businessType: zod.enum(["sole_proprietorship", "partnership", "llc", "corporation", "non_profit"]),
+  industry: zod.string().max(200).optional(),
+  email: zod.string().email().optional(),
+  phone: zod.string().max(30).optional(),
+  website: zod.string().max(300).optional(),
+  address: addressSchema.optional(),
+  owner: zod
+    .object({
+      firstName: zod.string().trim().min(1).max(100),
+      lastName: zod.string().trim().min(1).max(100),
+      dob: zod.string().regex(/^\d{2}\/\d{2}\/\d{4}$/).optional(),
+      ssnLast4: zod.string().regex(/^\d{4}$/).optional(),
+      phone: zod.string().max(30).optional(),
+      address: addressSchema.optional()
+    })
+    .optional()
+});
+
 const invoiceParam = zod.object({ invoiceId: zod.string().uuid() });
 
 type AccountRow = { ledger_id: string; stripe_account_id: string; charges_enabled: boolean; payouts_enabled: boolean; details_submitted: boolean };
@@ -94,10 +116,14 @@ export function paymentRoutes(app: OpenAPIHono): void {
     const ledgerName = getLedgerName(context);
     const ledgerId = await ledgerIdFor(getTenantId(context), ledgerName);
     if (!ledgerId) return noCompany(context);
+    // The setup form sends its answers; the old one-click start sends nothing. They only matter when the account is first created.
+    const raw = await context.req.json().catch(() => null);
+    const parsedProfile = raw && typeof raw === "object" && "profile" in raw ? setupProfile.safeParse((raw as { profile: unknown }).profile) : null;
+    if (parsedProfile && !parsedProfile.success) return context.json({ error: { message: parsedProfile.error.issues[0]?.message ?? "Check the details you entered" } }, 400);
     try {
       let account = await accountFor(ledgerId);
       if (!account) {
-        const created = await stripe.createConnectedAccount({ email: getUserEmail(context) ?? undefined, companyName: ledgerName });
+        const created = await stripe.createConnectedAccount({ email: getUserEmail(context) ?? undefined, companyName: ledgerName, profile: parsedProfile?.data });
         await getSql()`insert into payment_accounts (ledger_id, stripe_account_id) values (${ledgerId}, ${created.id}) on conflict (ledger_id) do nothing`;
         account = (await accountFor(ledgerId))!;
       }

@@ -84,6 +84,30 @@ describe("Product/service routes (catalog scoped to the active company)", () => 
     expect(list.map((p) => p.name)).toEqual(["Consulting hour"]);
   });
 
+  test("a SKU can be set on create, changed and cleared", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("sku");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = (await (await app.request("/api/products-services", { method: "POST", headers: json, body: JSON.stringify({ name: "Bolt", type: "PRODUCT", sku: "BLT-1" }) })).json()) as { id: string; sku?: string };
+    expect(created.sku).toBe("BLT-1");
+    const changed = (await (await app.request(`/api/products-services/${created.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ sku: "BLT-2" }) })).json()) as { sku?: string };
+    expect(changed.sku).toBe("BLT-2");
+    const cleared = (await (await app.request(`/api/products-services/${created.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ sku: null }) })).json()) as { sku?: string };
+    expect(cleared.sku).toBeUndefined();
+  });
+
+  test("category and the purchasing details are kept, changed and cleared", async () => {
+    if (!reachable) return;
+    const { headers } = await bootstrapUser("purchasing");
+    const json = { ...headers, "Content-Type": "application/json" };
+    const created = (await (await app.request("/api/products-services", { method: "POST", headers: json, body: JSON.stringify({ name: "Paper", type: "PRODUCT", category: "Packaging", purchaseDescription: "Bulk paper", purchaseCost: 20, expenseAccountId: "exp-1", preferredVendorId: "ven-1" }) })).json()) as Record<string, unknown> & { id: string };
+    expect(created).toMatchObject({ category: "Packaging", purchaseDescription: "Bulk paper", purchaseCost: 20, expenseAccountId: "exp-1", preferredVendorId: "ven-1" });
+    const changed = (await (await app.request(`/api/products-services/${created.id}`, { method: "PATCH", headers: json, body: JSON.stringify({ purchaseCost: 25, category: null }) })).json()) as Record<string, unknown>;
+    expect(changed.purchaseCost).toBe(25);
+    expect(changed.category).toBeUndefined();
+    expect(changed.expenseAccountId).toBe("exp-1");
+  });
+
   test("PATCH updates fields and can archive", async () => {
     if (!reachable) return;
     const { headers } = await bootstrapUser("patch");

@@ -3,6 +3,18 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET } from "@/configuration";
 
 export type ConnectedAccount = { id: string; chargesEnabled: boolean; payoutsEnabled: boolean; detailsSubmitted: boolean };
+/** What the "Set up online payments" form collects. Stripe pre-fills its own page with it; the SSN digits are passed straight through and never stored. */
+export type PaymentSetupProfile = {
+  legalName: string;
+  dba?: string;
+  businessType: "sole_proprietorship" | "partnership" | "llc" | "corporation" | "non_profit";
+  industry?: string;
+  email?: string;
+  phone?: string;
+  website?: string;
+  address?: { line1: string; city: string; state: string; postalCode: string };
+  owner?: { firstName: string; lastName: string; dob?: string; ssnLast4?: string; phone?: string; address?: { line1: string; city: string; state: string; postalCode: string } };
+};
 export type CheckoutSession = { id: string; url: string };
 export type Payout = { id: string; amount: number; currency: string; status: string; arrivalDate: string; createdAt: string };
 export type StripeBalance = { available: number; pending: number; currency: string };
@@ -10,7 +22,7 @@ export type StripeBalance = { available: number; pending: number; currency: stri
 export interface StripeClient {
   /** False without STRIPE_SECRET_KEY: nothing can be created. */
   readonly configured: boolean;
-  createConnectedAccount(input: { email?: string; companyName?: string }): Promise<ConnectedAccount>;
+  createConnectedAccount(input: { email?: string; companyName?: string; profile?: PaymentSetupProfile }): Promise<ConnectedAccount>;
   getConnectedAccount(accountId: string): Promise<ConnectedAccount>;
   createOnboardingLink(accountId: string, returnUrl: string, refreshUrl: string): Promise<string>;
   createCheckoutSession(input: {
@@ -65,11 +77,32 @@ export function createStripeClient(secretKey: string | undefined): StripeClient 
 
   return {
     configured: Boolean(secretKey),
-    async createConnectedAccount({ email, companyName }) {
+    async createConnectedAccount({ email, companyName, profile }) {
+      const addr = (x?: { line1: string; city: string; state: string; postalCode: string }) => (x ? { line1: x.line1, city: x.city, state: x.state, postal_code: x.postalCode, country: "US" } : undefined);
+      const dob = profile?.owner?.dob ? /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(profile.owner.dob) : null;
+      const soleProp = profile?.businessType === "sole_proprietorship";
       const account = await call<Parameters<typeof fromStripeAccount>[0]>("POST", "/accounts", {
         type: "express",
-        email,
-        business_profile: companyName ? { name: companyName } : undefined,
+        country: "US",
+        email: profile?.email ?? email,
+        business_type: !profile ? undefined : soleProp ? "individual" : profile.businessType === "non_profit" ? "non_profit" : "company",
+        business_profile: profile
+          ? { name: profile.dba || profile.legalName, url: profile.website || undefined, product_description: profile.industry || undefined, support_phone: profile.phone || undefined }
+          : companyName
+            ? { name: companyName }
+            : undefined,
+        company: profile && !soleProp ? { name: profile.legalName, phone: profile.phone || undefined, address: addr(profile.address) } : undefined,
+        individual: profile?.owner
+          ? {
+              first_name: profile.owner.firstName,
+              last_name: profile.owner.lastName,
+              phone: profile.owner.phone || undefined,
+              email: profile.email,
+              ssn_last_4: profile.owner.ssnLast4 || undefined,
+              dob: dob ? { month: Number(dob[1]), day: Number(dob[2]), year: Number(dob[3]) } : undefined,
+              address: addr(profile.owner.address ?? profile.address)
+            }
+          : undefined,
         capabilities: { card_payments: { requested: true }, transfers: { requested: true } }
       });
       return fromStripeAccount(account);

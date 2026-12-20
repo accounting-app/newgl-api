@@ -4,7 +4,25 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { getLedgerName, getTenantId } from "@/http/context";
 import { errorResponseSchema } from "@/domain/models";
 import { getSql } from "@/infra/postgres/client";
-import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Totals } from "@/http/document-lines";
+import { lineColumns, lineInputFields, lineOutputFields, totalsFromLines, type Adjustments, type Totals } from "@/http/document-lines";
+
+const adjustmentSchema = zod.object({ type: zod.enum(["PERCENT", "AMOUNT"]), value: zod.number().min(0).max(1_000_000_000) });
+const estimateDetailsSchema = zod.object({
+  paymentInstructions: zod.string().max(2000),
+  statementMemo: zod.string().max(1000),
+  shipTo: zod.string().max(500),
+  acceptedBy: zod.string().max(200),
+  acceptedDate: zod.string().max(10),
+  delivery: zod.enum(["NONE", "PRINT_LATER", "SEND_LATER"]),
+  template: zod.enum(["standard", "modern"]),
+  discount: adjustmentSchema,
+  shippingFee: zod.number().min(0).max(1_000_000_000),
+  /** A deposit to ask for when the estimate is accepted: shown on the estimate, it does not change the total. */
+  deposit: adjustmentSchema
+}).partial();
+type EstimateDetailsValue = zod.infer<typeof estimateDetailsSchema>;
+const adjustmentsOf = (details: EstimateDetailsValue | undefined | null): Adjustments => ({ discount: details?.discount, shippingFee: details?.shippingFee });
+const parseDetails = (value: unknown): EstimateDetailsValue | undefined => ((typeof value === "string" ? JSON.parse(value) : value) ?? undefined) as EstimateDetailsValue | undefined;
 
 const estimateIdParam = zod.object({ estimateId: zod.string().uuid() });
 
@@ -17,8 +35,9 @@ const estimateSchema = zod.object({
   expirationDate: zod.string().optional(),
   amount: zod.number(),
   memo: zod.string().optional(),
-  status: zod.enum(["OPEN", "ACCEPTED", "DECLINED"]),
+  status: zod.enum(["OPEN", "ACCEPTED", "DECLINED", "CLOSED"]),
   createdAt: zod.string(),
+  details: estimateDetailsSchema.optional(),
   ...lineOutputFields
 });
 
@@ -31,6 +50,7 @@ const createEstimateInputSchema = zod.object({
   /** Left out when `lines` are given: the total is then worked out from them. */
   amount: zod.number().positive().optional(),
   memo: zod.string().trim().min(1).max(1000).optional(),
+  details: estimateDetailsSchema.optional(),
   ...lineInputFields
 }).refine((input) => input.lines !== undefined || input.amount !== undefined, { message: "Give an amount or at least one line" });
 
@@ -42,7 +62,8 @@ const updateEstimateInputSchema = zod.object({
   expirationDate: zod.string().min(1).optional(),
   amount: zod.number().positive().optional(),
   memo: zod.string().trim().min(1).max(1000).optional(),
-  status: zod.enum(["OPEN", "ACCEPTED", "DECLINED"]).optional(),
+  status: zod.enum(["OPEN", "ACCEPTED", "DECLINED", "CLOSED"]).optional(),
+  details: estimateDetailsSchema.optional(),
   ...lineInputFields
 });
 
@@ -55,8 +76,9 @@ type EstimateRow = {
   expiration_date: Date | null;
   amount: string;
   memo: string | null;
-  status: "OPEN" | "ACCEPTED" | "DECLINED";
+  status: "OPEN" | "ACCEPTED" | "DECLINED" | "CLOSED";
   created_at: Date;
+  details: unknown;
   lines: unknown;
   tax_rate: string | null;
   tax_amount: string | null;
@@ -74,6 +96,7 @@ function serialize(row: EstimateRow) {
     memo: row.memo ?? undefined,
     status: row.status,
     createdAt: row.created_at.toISOString(),
+    details: parseDetails(row.details),
     ...lineColumns(row)
   };
 }
@@ -131,7 +154,7 @@ export function estimateRoutes(app: OpenAPIHono): void {
 
     const rows = await sql`
       select e.id, e.customer_id, e.product_service_id, e.estimate_number, e.estimate_date, e.expiration_date,
-             e.amount, e.memo, e.status, e.created_at, e.lines, e.tax_rate, e.tax_amount
+             e.amount, e.memo, e.status, e.created_at, e.lines, e.tax_rate, e.tax_amount, e.details
       from estimates e
       join ledgers l on l.id = e.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -173,18 +196,18 @@ export function estimateRoutes(app: OpenAPIHono): void {
       if (rows.length === 0) return context.json({ error: `No product/service '${line.productServiceId}' for this company` }, 404);
     }
     const totals: Totals = input.lines
-      ? totalsFromLines(input.lines, input.taxRate ?? null)
+      ? totalsFromLines(input.lines, input.taxRate ?? null, adjustmentsOf(input.details))
       : { lines: null, taxRate: null, taxAmount: 0, amount: input.amount! };
     const productServiceId = input.productServiceId ?? input.lines?.find((line) => line.productServiceId)?.productServiceId;
 
     const [inserted] = await sql`
-      insert into estimates (ledger_id, customer_id, product_service_id, estimate_number, estimate_date, expiration_date, amount, memo, lines, tax_rate, tax_amount)
+      insert into estimates (ledger_id, customer_id, product_service_id, estimate_number, estimate_date, expiration_date, amount, memo, lines, tax_rate, tax_amount, details)
       values (
         ${ledgerId}, ${input.customerId}, ${productServiceId ?? null}, ${input.estimateNumber ?? null},
         ${input.estimateDate}, ${input.expirationDate ?? null}, ${totals.amount}, ${input.memo ?? null},
-        ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb, ${totals.taxRate}, ${totals.taxAmount}
+        ${totals.lines ? JSON.stringify(totals.lines) : null}::text::jsonb, ${totals.taxRate}, ${totals.taxAmount}, ${input.details ? JSON.stringify(input.details) : null}::text::jsonb
       )
-      returning id, customer_id, product_service_id, estimate_number, estimate_date, expiration_date, amount, memo, status, created_at, lines, tax_rate, tax_amount
+      returning id, customer_id, product_service_id, estimate_number, estimate_date, expiration_date, amount, memo, status, created_at, lines, tax_rate, tax_amount, details
     `;
 
     return context.json(serialize(inserted as EstimateRow), 200);
@@ -198,7 +221,7 @@ export function estimateRoutes(app: OpenAPIHono): void {
 
     const existingRows = await sql`
       select e.id, e.customer_id, e.product_service_id, e.estimate_number, e.estimate_date, e.expiration_date,
-             e.amount, e.memo, e.status, e.lines, e.tax_rate, e.tax_amount
+             e.amount, e.memo, e.status, e.lines, e.tax_rate, e.tax_amount, e.details
       from estimates e
       join ledgers l on l.id = e.ledger_id
       where l.tenant_id = ${tenantId} and e.id = ${estimateId}
@@ -212,7 +235,7 @@ export function estimateRoutes(app: OpenAPIHono): void {
     const currentLines = lineColumns(current);
     const nextLines = patch.lines ?? (patch.amount !== undefined ? undefined : currentLines.lines);
     const totals: Totals = nextLines
-      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null)
+      ? totalsFromLines(nextLines, patch.taxRate ?? currentLines.taxRate ?? null, adjustmentsOf(patch.details ?? parseDetails(current.details)))
       : { lines: null, taxRate: null, taxAmount: 0, amount: patch.amount ?? Number(current.amount) };
 
     const next = {
@@ -239,10 +262,11 @@ export function estimateRoutes(app: OpenAPIHono): void {
         tax_rate = ${totals.taxRate},
         tax_amount = ${totals.taxAmount},
         memo = ${next.memo ?? null},
+        details = ${patch.details !== undefined ? JSON.stringify(patch.details) : current.details == null ? null : JSON.stringify(parseDetails(current.details))}::text::jsonb,
         status = ${next.status},
         updated_at = now()
       where id = ${estimateId}
-      returning id, customer_id, product_service_id, estimate_number, estimate_date, expiration_date, amount, memo, status, created_at, lines, tax_rate, tax_amount
+      returning id, customer_id, product_service_id, estimate_number, estimate_date, expiration_date, amount, memo, status, created_at, lines, tax_rate, tax_amount, details
     `;
 
     return context.json(serialize(updated as EstimateRow), 200);
