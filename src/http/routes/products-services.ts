@@ -22,7 +22,8 @@ const productSchema = zod.object({
   purchaseCost: zod.number().optional(),
   expenseAccountId: zod.string().optional(),
   preferredVendorId: zod.string().optional(),
-  createdAt: zod.string()
+  createdAt: zod.string(),
+  updatedAt: zod.string().optional()
 });
 
 const productWritableFields = {
@@ -75,6 +76,7 @@ type ProductRow = {
   expense_account_id: string | null;
   preferred_vendor_id: string | null;
   created_at: Date;
+  updated_at?: Date;
 };
 
 function serialize(row: ProductRow) {
@@ -93,7 +95,8 @@ function serialize(row: ProductRow) {
     purchaseCost: row.purchase_cost != null ? Number(row.purchase_cost) : undefined,
     expenseAccountId: row.expense_account_id || undefined,
     preferredVendorId: row.preferred_vendor_id || undefined,
-    createdAt: row.created_at.toISOString()
+    createdAt: row.created_at.toISOString(),
+    updatedAt: (row.updated_at ?? row.created_at).toISOString()
   };
 }
 
@@ -150,7 +153,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     const sql = getSql();
 
     const rows = await sql`
-      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku, p.category, p.purchase_description, p.purchase_cost, p.expense_account_id, p.preferred_vendor_id, p.created_at
+      select p.id, p.name, p.type, p.description, p.sales_price, p.income_account_id, p.status, p.taxable, p.sku, p.category, p.purchase_description, p.purchase_cost, p.expense_account_id, p.preferred_vendor_id, p.created_at, p.updated_at
       from products_services p
       join ledgers l on l.id = p.ledger_id
       where l.tenant_id = ${tenantId} and l.name = ${ledgerName}
@@ -186,7 +189,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
     const [inserted] = await sql`
       insert into products_services (ledger_id, name, type, description, sales_price, income_account_id, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id)
       values (${ledgerId}, ${input.name}, ${input.type}, ${input.description ?? null}, ${input.salesPrice ?? null}, ${incomeAccountId}, ${input.taxable ?? false}, ${input.sku || null}, ${input.category || null}, ${input.purchaseDescription || null}, ${input.purchaseCost ?? null}, ${input.expenseAccountId || null}, ${input.preferredVendorId || null})
-      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id, created_at
+      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id, created_at, updated_at
     `;
 
     return context.json(serialize(inserted as ProductRow), 200);
@@ -243,7 +246,7 @@ export function productServiceRoutes(app: OpenAPIHono): void {
         preferred_vendor_id = ${next.preferredVendorId || null},
         updated_at = now()
       where id = ${productId}
-      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id, created_at
+      returning id, name, type, description, sales_price, income_account_id, status, taxable, sku, category, purchase_description, purchase_cost, expense_account_id, preferred_vendor_id, created_at, updated_at
     `;
 
     return context.json(serialize(updated as ProductRow), 200);
