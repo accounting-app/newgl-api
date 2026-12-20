@@ -21,6 +21,7 @@ export { receiptRoutes } from "@/http/routes/receipts";
 export { customerRoutes } from "@/http/routes/customers";
 export { contactRecordRoutes } from "@/http/routes/contact-records";
 export { productServiceRoutes } from "@/http/routes/products-services";
+export { productCategoryRoutes } from "@/http/routes/product-categories";
 export { invoiceRoutes } from "@/http/routes/invoices";
 export { estimateRoutes } from "@/http/routes/estimates";
 export { employeeRoutes } from "@/http/routes/employees";
