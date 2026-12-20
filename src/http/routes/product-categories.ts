@@ -37,6 +37,7 @@ const renameRoute = createRoute({
   request: { params: categoryIdParam, body: { content: { "application/json": { schema: inputSchema } }, required: true } },
   responses: {
     200: { content: { "application/json": { schema: categorySchema } }, description: "The renamed category" },
+    400: { content: { "application/json": { schema: errorResponseSchema } }, description: "The parent category does not exist, or is the category itself" },
     404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such category" },
     409: { content: { "application/json": { schema: errorResponseSchema } }, description: "That name is taken" }
   }
@@ -45,7 +46,11 @@ const deleteCategoryRoute = createRoute({
   method: "delete",
   path: "/api/product-categories/{categoryId}",
   request: { params: categoryIdParam },
-  responses: { 204: { description: "Category deleted" }, 404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such category" } }
+  responses: {
+    204: { description: "Category deleted" },
+    404: { content: { "application/json": { schema: errorResponseSchema } }, description: "No such category" },
+    409: { content: { "application/json": { schema: errorResponseSchema } }, description: "A sub-category would collide with an existing category" }
+  }
 });
 
 async function ledgerIdFor(tenantId: string, ledgerName: string): Promise<string | null> {
@@ -90,6 +95,13 @@ export function productCategoryRoutes(app: OpenAPIHono): void {
     const name = clean(context.req.valid("json").name);
     const taken = await sql`select 1 from product_categories where ledger_id = ${ledgerId} and lower(name) = lower(${name}) and id <> ${categoryId} limit 1`;
     if (taken.length) return context.json({ error: `The category '${name}' already exists` }, 409);
+    // A category can become a sub-category of another one, but not of itself or of one of its own sub-categories.
+    const newParent = name.includes(":") ? name.slice(0, name.lastIndexOf(":")) : null;
+    if (newParent) {
+      if (newParent.toLowerCase() === oldName.toLowerCase() || newParent.toLowerCase().startsWith(`${oldName.toLowerCase()}:`)) return context.json({ error: "A category can't be placed under itself" }, 400);
+      const found = await sql`select 1 from product_categories where ledger_id = ${ledgerId} and name = ${newParent} limit 1`;
+      if (found.length === 0) return context.json({ error: `The parent category '${newParent}' does not exist` }, 400);
+    }
     // Sub-categories and items follow the new name: "Food:Snacks" under a renamed "Food" becomes "Meals:Snacks".
     await sql`update product_categories set name = ${name} || substr(name, ${oldName.length + 1}) where ledger_id = ${ledgerId} and (name = ${oldName} or name like ${oldName.replace(/[\\%_]/g, "\\$&") + ":%"})`;
     await sql`update products_services set category = ${name} || substr(category, ${oldName.length + 1}) where ledger_id = ${ledgerId} and (category = ${oldName} or category like ${oldName.replace(/[\\%_]/g, "\\$&") + ":%"})`;
@@ -105,9 +117,21 @@ export function productCategoryRoutes(app: OpenAPIHono): void {
     if (!ledgerId || found.length === 0) return context.json({ error: `No category '${categoryId}'` }, 404);
     const name = (found[0] as { name: string }).name;
     const like = name.replace(/[\\%_]/g, "\\$&") + ":%";
-    // Items in this category (or one under it) become uncategorized.
-    await sql`update products_services set category = null where ledger_id = ${ledgerId} and (category = ${name} or category like ${like})`;
-    await sql`delete from product_categories where ledger_id = ${ledgerId} and (name = ${name} or name like ${like})`;
+    // Sub-categories move up to this category's parent ("Food:Snacks" under a deleted "Food" becomes "Snacks"; under a deleted "A:Food" becomes "A:Snacks").
+    const parent = name.includes(":") ? name.slice(0, name.lastIndexOf(":") + 1) : "";
+    const children = (await sql`select id, name from product_categories where ledger_id = ${ledgerId} and name like ${like}`) as unknown as Array<{ id: string; name: string }>;
+    const moved = children.map((child) => ({ id: child.id, from: child.name, to: parent + child.name.slice(name.length + 1) }));
+    for (const move of moved) {
+      const clash = await sql`select 1 from product_categories where ledger_id = ${ledgerId} and lower(name) = lower(${move.to}) and name <> ${name} and name not like ${like} limit 1`;
+      if (clash.length) return context.json({ error: `Can't delete '${name}': a category named '${move.to}' already exists` }, 409);
+    }
+    // Items directly in this category become uncategorized; items in sub-categories follow their category.
+    await sql`update products_services set category = null where ledger_id = ${ledgerId} and category = ${name}`;
+    for (const move of moved) {
+      await sql`update product_categories set name = ${move.to} where id = ${move.id}`;
+      await sql`update products_services set category = ${move.to} where ledger_id = ${ledgerId} and category = ${move.from}`;
+    }
+    await sql`delete from product_categories where id = ${categoryId}`;
     return context.body(null, 204);
   });
 }

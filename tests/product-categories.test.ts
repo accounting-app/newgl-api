@@ -49,9 +49,18 @@ describe("Product category routes", () => {
     const items = (await (await app.request("/api/products-services", { headers })).json()) as Array<{ name: string; category?: string }>;
     expect(items.find((i) => i.name === "Chips")?.category).toBe("Meals:Snacks");
 
+    // Moving a category under itself or under an unknown parent is refused.
+    const patch = (id: string, name: string) => app.request(`/api/product-categories/${id}`, { method: "PATCH", headers: { ...headers, ...json }, body: JSON.stringify({ name }) });
+    expect((await patch(foodBody.id, "Meals:Inner")).status).toBe(400);
+    expect((await patch(foodBody.id, "Nowhere:Meals")).status).toBe(400);
+
+    // Deleting the parent: its sub-category moves up, items directly in it become uncategorized, items in the sub-category stay.
+    await post("/api/products-services", { name: "Soup", type: "SERVICE", category: "Meals" });
     expect((await app.request(`/api/product-categories/${foodBody.id}`, { method: "DELETE", headers })).status).toBe(204);
-    expect(((await (await app.request("/api/product-categories", { headers })).json()) as unknown[]).length).toBe(0);
+    const left = (await (await app.request("/api/product-categories", { headers })).json()) as Array<{ name: string }>;
+    expect(left.map((c) => c.name)).toEqual(["Snacks"]);
     const after = (await (await app.request("/api/products-services", { headers })).json()) as Array<{ name: string; category?: string }>;
-    expect(after.find((i) => i.name === "Chips")?.category).toBeUndefined();
+    expect(after.find((i) => i.name === "Soup")?.category).toBeUndefined();
+    expect(after.find((i) => i.name === "Chips")?.category).toBe("Snacks");
   });
 });
