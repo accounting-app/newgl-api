@@ -218,10 +218,13 @@ export class TransactionServiceImpl implements TransactionService {
       );
     }
 
+    // The memo keeps what was voided (amount, date, original memo), so it is still readable afterwards.
+    const originalAmount = original.postings.filter((p) => p.type === "DEBIT").reduce((sum, p) => sum + p.amount, 0);
+    const voidNote = `VOIDED original amount $${originalAmount.toFixed(2)} dated ${original.transactionDate}${original.memo ? `: ${original.memo}` : ""}`;
     const voidTx = await this.createTransaction({
       type: original.type,
       transactionDate: todayIsoDate(),
-      memo: `VOID of ${original.id}`,
+      memo: `VOID of ${original.id}. ${voidNote}`.slice(0, 500),
       payee: original.payee,
       referenceNumber: original.referenceNumber,
       postings: original.postings.map((posting) => ({
@@ -242,6 +245,7 @@ export class TransactionServiceImpl implements TransactionService {
       reversal.voidedAt = nowIso();
       reversal.referenceOriginalTransactionId = original.id;
       originalTx.status = "VOIDED";
+      originalTx.memo = originalTx.memo?.startsWith("VOIDED") ? originalTx.memo : voidNote.slice(0, 500);
       originalTx.voidedAt = reversal.voidedAt;
       originalTx.updatedAt = reversal.voidedAt;
       originalTx.auditLog = [...(originalTx.auditLog ?? []), auditEntry("voided")];
