@@ -284,7 +284,10 @@ export function transactionRoutes(app: OpenAPIHono): void {
   app.openapi(transactionVoidRoute, async (context) => {
     const { transactionId } = context.req.valid("param");
     await guardReconciledTransaction(context, transactionId);
-    const transaction = await getServices(context).transactionService.voidTransaction(transactionId);
+    // Optional ?label= (RightTool's custom void memo name): the word the void memo starts with. Letters, digits, spaces and a few marks only.
+    const asked = context.req.query("label")?.trim() ?? "";
+    const label = /^[\w .,&'-]{1,30}$/.test(asked) ? asked : undefined;
+    const transaction = await getServices(context).transactionService.voidTransaction(transactionId, label);
     await reopenPaidDocuments(context, [transactionId]);
     return context.json(transaction, 200);
   });

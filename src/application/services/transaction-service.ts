@@ -193,7 +193,7 @@ export class TransactionServiceImpl implements TransactionService {
     });
   }
 
-  async voidTransaction(id: string): Promise<Transaction> {
+  async voidTransaction(id: string, label = "VOIDED"): Promise<Transaction> {
     const original = await this.getTransactionById(id);
     if (original.status === "VOIDED") {
       throw new ValidationError(`Transaction ${id} is already voided.`);
@@ -220,7 +220,7 @@ export class TransactionServiceImpl implements TransactionService {
 
     // The memo keeps what was voided (amount, date, original memo), so it is still readable afterwards.
     const originalAmount = original.postings.filter((p) => p.type === "DEBIT").reduce((sum, p) => sum + p.amount, 0);
-    const voidNote = `VOIDED original amount $${originalAmount.toFixed(2)} dated ${original.transactionDate}${original.memo ? `: ${original.memo}` : ""}`;
+    const voidNote = `${label} original amount $${originalAmount.toFixed(2)} dated ${original.transactionDate}${original.memo ? `: ${original.memo}` : ""}`;
     const voidTx = await this.createTransaction({
       type: original.type,
       transactionDate: todayIsoDate(),
@@ -245,7 +245,7 @@ export class TransactionServiceImpl implements TransactionService {
       reversal.voidedAt = nowIso();
       reversal.referenceOriginalTransactionId = original.id;
       originalTx.status = "VOIDED";
-      originalTx.memo = originalTx.memo?.startsWith("VOIDED") ? originalTx.memo : voidNote.slice(0, 500);
+      originalTx.memo = originalTx.memo?.startsWith(label) || originalTx.memo?.startsWith("VOIDED") ? originalTx.memo : voidNote.slice(0, 500);
       originalTx.voidedAt = reversal.voidedAt;
       originalTx.updatedAt = reversal.voidedAt;
       originalTx.auditLog = [...(originalTx.auditLog ?? []), auditEntry("voided")];

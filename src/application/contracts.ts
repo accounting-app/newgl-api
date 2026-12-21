@@ -45,7 +45,7 @@ export interface TransactionService {
    */
   renamePayee(from: string, to: string, onlyTypes?: readonly import("@/domain/models").TransactionType[]): Promise<number>;
   postTransaction(id: string): Promise<Transaction>;
-  voidTransaction(id: string): Promise<Transaction>;
+  voidTransaction(id: string, label?: string): Promise<Transaction>;
   reverseTransaction(id: string): Promise<Transaction>;
   createDeposit(input: Omit<CreateTransactionInput, "type">): Promise<Transaction>;
   createTransfer(input: Omit<CreateTransactionInput, "type">): Promise<Transaction>;
