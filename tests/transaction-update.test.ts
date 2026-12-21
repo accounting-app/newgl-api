@@ -125,6 +125,7 @@ describe("details survive the .bean file", () => {
       transactions: [{
         id: "33333333-3333-4333-8333-333333333333", type: "EXPENSE" as const, status: "POSTED" as const,
         transactionDate: "2026-01-10", sourceAccountId: bank.id, details: { mailing: 'A "B"\\C\nD' },
+        auditLog: [{ action: "created", userId: "u1", timestamp: "2026-01-10T10:00:00.000Z" }, { action: "posted", userId: "u1", timestamp: "2026-01-10T10:01:00.000Z" }],
         postings: [
           { accountId: office.id, type: "DEBIT" as const, amount: 5, description: "Line \"one\"", details: { name: "Jane", qty: "2" } },
           { accountId: bank.id, type: "CREDIT" as const, amount: 5 }
@@ -136,5 +137,6 @@ describe("details survive the .bean file", () => {
     expect(txn.details).toEqual({ mailing: 'A "B"\\C\nD' });
     expect(txn.postings[0].description).toBe('Line "one"');
     expect(txn.postings[0].details).toEqual({ name: "Jane", qty: "2" });
+    expect(txn.auditLog?.map((e) => e.action)).toEqual(["created", "posted"]);
   });
 });
