@@ -44,6 +44,27 @@ function readDetails(metadata: Record<string, unknown>): Record<string, string> 
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
+// The audit trail is kept on the entry itself as one line of JSON, newest 40 only,
+// without the "changes" payload, so it survives a restart.
+function readAudit(raw: string | undefined): { action: string; userId: string; timestamp: string }[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(decodeLines(raw));
+    if (!Array.isArray(parsed)) return undefined;
+    return parsed
+      .filter((e) => e && typeof e.a === "string" && typeof e.t === "string")
+      .map((e) => ({ action: e.a, userId: typeof e.u === "string" ? e.u : "system", timestamp: e.t }));
+  } catch {
+    return undefined;
+  }
+}
+
+function auditMetadata(log: { action: string; userId: string; timestamp: string }[] | undefined): Record<string, string> {
+  if (!log || log.length === 0) return {};
+  const compact = log.slice(-40).map((e) => ({ a: e.action, u: e.userId, t: e.timestamp }));
+  return { "audit-log": encodeLines(JSON.stringify(compact)) };
+}
+
 function detailMetadata(details: Record<string, string> | undefined): Record<string, string> {
   return Object.fromEntries(
     Object.entries(details ?? {})
@@ -245,6 +266,7 @@ function parsedTransactionToDomain(
     accountLabel: metaString(txn.metadata, "account-label"),
     paymentMethod: metaString(txn.metadata, "payment-method"),
     details: readDetails(txn.metadata),
+    auditLog: readAudit(metaString(txn.metadata, "audit-log")),
     sourceAccountId: sourceAccount?.id,
     reconcileStatus: reconcileFromMeta ?? reconcileFromPosting,
     periodId: getPeriodIdForDate(txn.date),
@@ -392,6 +414,7 @@ function domainTransactionToParsed(
       ...(transaction.accountLabel ? { "account-label": transaction.accountLabel } : {}),
       ...(transaction.paymentMethod ? { "payment-method": transaction.paymentMethod } : {}),
       ...detailMetadata(transaction.details),
+      ...auditMetadata(transaction.auditLog),
       ...(sourceAccount
         ? {
             "source-account-path":
