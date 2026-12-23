@@ -284,6 +284,7 @@ export function transactionRoutes(app: OpenAPIHono): void {
   app.openapi(transactionVoidRoute, async (context) => {
     const { transactionId } = context.req.valid("param");
     await guardReconciledTransaction(context, transactionId);
+    // RIGHTTOOL #116 Custom Void Memo Automation Name
     // Optional ?label= (RightTool's custom void memo name): the word the void memo starts with. Letters, digits, spaces and a few marks only.
     const asked = context.req.query("label")?.trim() ?? "";
     const label = /^[\w .,&'-]{1,30}$/.test(asked) ? asked : undefined;

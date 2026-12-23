@@ -220,6 +220,7 @@ export class TransactionServiceImpl implements TransactionService {
 
     // The memo keeps what was voided (amount, date, original memo), so it is still readable afterwards.
     const originalAmount = original.postings.filter((p) => p.type === "DEBIT").reduce((sum, p) => sum + p.amount, 0);
+    // RIGHTTOOL #39 Void Memo Automation
     const voidNote = `${label} original amount $${originalAmount.toFixed(2)} dated ${original.transactionDate}${original.memo ? `: ${original.memo}` : ""}`;
     const voidTx = await this.createTransaction({
       type: original.type,
