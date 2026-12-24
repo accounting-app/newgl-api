@@ -33,6 +33,7 @@ import {
   productServiceRoutes,
   productCategoryRoutes,
   trackingListRoutes,
+  bookmarkRoutes,
   invoiceRoutes,
   estimateRoutes,
   employeeRoutes,
@@ -96,6 +97,7 @@ export function createApp(defaultServices?: ServiceContainer) {
   productServiceRoutes(app);
   productCategoryRoutes(app);
   trackingListRoutes(app);
+  bookmarkRoutes(app);
   invoiceRoutes(app);
   estimateRoutes(app);
   employeeRoutes(app);
